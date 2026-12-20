@@ -1,0 +1,3638 @@
+--// 096 Copy and Paste + 096 Grid (combined, tabbed layout)
+-- Grid buttons generate a blueprint: SET -> MARK -> rotate -> PLAY (craft/drop closest, auto craft/drop).
+
+local Players      = game:GetService("Players")
+local RS           = game:GetService("ReplicatedStorage")
+local RunService   = game:GetService("RunService")
+local UIS          = game:GetService("UserInputService")
+local HttpService  = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local env    = (getgenv and getgenv()) or _G
+
+local K = {
+    CRAFTABLE_URL = "https://pastebin.com/raw/gGwmLKct",
+    FETCH_URL     = "https://pastebin.com/raw/nsEYYeQs",
+
+    HL_COLOR      = Color3.fromRGB(34, 197, 94),
+    BOX_COLOR     = Color3.fromRGB(60, 140, 255),
+    DEL_COLOR     = Color3.fromRGB(239, 68, 68),
+    PIECE_COLOR   = Color3.fromRGB(168, 85, 247),
+    BOX_LINE      = 0.3,
+    MARK_LINE     = 0.1,
+    PIECE_LINE    = 0.3,
+    BOX_SIZE      = Vector3.new(20, 12, 20),
+    BOX_MIN       = 2,
+    BOX_REFRESH   = 0.3,
+
+    SL_MIN        = -150,
+    SL_MAX        = 150,
+    SL_DEFAULT    = 0,
+
+    ROT_SMALL     = 15,
+    ROT_BIG       = 90,
+    LIFT_STEP     = 1,
+    MOVE_STEP     = 1,
+    HOLD_DELAY    = 0.35,
+    HOLD_RATE     = 0.08,
+
+    TOUCH_MARGIN  = 0.5,
+    MAX_LOOSE     = 40,
+    MAX_PARTS     = 8000,
+    HL_CHUNK      = 100,
+    GHOST_SLICE   = 0.02,
+    GHOST_MAX     = 60,
+    GHOST_INTERVAL = 0.4,
+    GHOST_STEPS   = 750,
+    GHOST_PARTS   = { "Part", "Union", "Light", "Bar" },
+    FINISH_ITEM   = "Tiny Block",
+    FLOOR_TOL     = 1.5,
+    ROOF_TOL      = 1.5,
+    ROW_TOL       = 0.75,
+    DROP_RETRY    = 0.,
+
+    AUTO_OFFSET   = 14,   -- studs between the character and the drop spot
+    AUTO_TP_DELAY = 0.01,  -- wait after a teleport so the server registers it
+    AUTO_TP_TRIES = 30,    -- teleport attempts before auto build stops
+    AUTO_TP_TOL   = 4,    -- how close the character must land to count as arrived
+
+    IGNORE        = { Hitbox = true, MapPart = true, Plane = true, RightHand = true, LeftHand = true },
+    OWNER_NAMES   = { "Owner", "OwnerName", "Creator", "Builder", "PlacedBy", "Placer" },
+    SECTION_ORDER = { "Floor", "Front", "Right", "Back", "Left", "Roof" },
+
+    PREVIEW_NAME       = "CopyPreview_Client",
+    SPAWN_NAME         = "SpawnBox_Client",
+    DEL_PREVIEW_NAME   = "DeletePreview_Client",
+    PIECE_PREVIEW_NAME = "PiecePreview_Client",
+
+    KEY_CRAFT      = Enum.KeyCode.LeftBracket,
+    KEY_DROP       = Enum.KeyCode.RightBracket,
+    KEY_HOLD_CRAFT = Enum.KeyCode.Semicolon,
+
+    FS_BASE       = "https://firestore.googleapis.com/v1/projects/blueprint-db-fbe33/databases/(default)/documents",
+    FS_COLLECTION = "blueprints",
+}
+
+local C = {
+    BG       = Color3.fromRGB(13, 13, 18),
+    TOPBAR   = Color3.fromRGB(20, 20, 30),
+    SURF2    = Color3.fromRGB(30, 30, 44),
+    ACCENT   = Color3.fromRGB(99, 102, 241),
+    SUCCESS  = Color3.fromRGB(34, 197, 94),
+    DANGER   = Color3.fromRGB(239, 68, 68),
+    CLOSE    = Color3.fromRGB(220, 38, 38),
+    TXT      = Color3.fromRGB(236, 236, 255),
+    MUTED    = Color3.fromRGB(110, 110, 145),
+    IDLE_BG  = Color3.fromRGB(58, 58, 82),
+    IDLE_TXT = Color3.fromRGB(215, 215, 240),
+    SLIDER_RED  = Color3.fromRGB(239, 68, 68),
+    SLIDER_BLUE = Color3.fromRGB(59, 130, 246),
+    BOX_MAX_TRANS = 0.6,
+}
+
+local L = {
+    W = 240, HEADER_H = 36, BODY_H = 400, FOOT_Y = 304, PAGE_H = 264,
+    PAD = 12, GAP = 8, ROW = 28, SMALL = 22,
+    HALF = (240 - 24 - 8) / 2,
+    THIRD = (240 - 24 - 16) / 3,
+    TRACK_W = 240 - 24,
+    ROT_W = 38, ROT_GAP = 6,
+    FIELD_X = 12 + 54,
+}
+
+local G = {}
+local S = {
+    hlOn = false, multiMode = true, selected = nil, highlights = {}, autoOn = false,
+    run = nil, inputConn = nil, piecePreviewModel = nil,
+    lastBlueprintText = nil, lastOwner = nil,
+    spawnOn = false, spawnFolder = nil, spawnBox = nil, spawnKey = nil,
+    spawnLoopConn = nil, spawnAcc = 0, spawnBase = nil,
+    spawnYaw = 0, spawnLift = 0, spawnMoveX = 0, spawnMoveZ = 0,
+    sliderValue = K.SL_DEFAULT, sliderDragging = false,
+    markModel = nil, markEntries = {}, markClip = nil, markPos = nil,
+    markYaw = 0, markLift = 0, markMoveX = 0, markMoveZ = 0, markHidden = false,
+    tilt = { pitch = 0, side = 0, flip = 0 },
+    highlightGen = 0, selectGen = 0,
+    delPreviewModel = nil, delPendingId = nil, delPendingNum = nil,
+    deleteGen = 0, lastPreviewRaw = nil,
+    ghostOn = false, ghostGen = 0, ghostRemoved = 0, finishing = false,
+    holdCraft = {}, autoCraftOn = false, autoCraftGen = 0,
+    autoBuildOn = false, autoBuildGen = 0,
+}
+
+local CRAFT_SET, craftLoaded = {}, false
+do
+    local okList, rawList = pcall(function()
+        return game:HttpGet(K.CRAFTABLE_URL)
+    end)
+    if okList and type(rawList) == "string" and #rawList > 0 then
+        for line in rawList:gmatch("[^\r\n]+") do
+            local s = line:match("^%s*(.-)%s*$")
+            if s and s ~= "" then CRAFT_SET[s] = true end
+        end
+        craftLoaded = next(CRAFT_SET) ~= nil
+    end
+end
+if not craftLoaded then
+    warn("[Copy & Paste] Craftable list failed to load from " .. K.CRAFTABLE_URL)
+end
+
+local function mk(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local function corner(p, r)
+    mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, p)
+end
+
+local function stroke(p, col, t)
+    return mk("UIStroke", { Color = col or Color3.fromRGB(40, 40, 60), Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, p)
+end
+
+local function button(parent, text, bg, fg, pos, size, textSize)
+    local b = mk("TextButton", {
+        Text = text, Font = Enum.Font.GothamBold, TextSize = textSize or 11,
+        BackgroundColor3 = bg, TextColor3 = fg or C.TXT,
+        BorderSizePixel = 0, AutoButtonColor = false,
+        Position = pos, Size = size,
+    }, parent)
+    corner(b, 7)
+    return b
+end
+
+local function label(parent, text, size, col, pos, sz, xa)
+    return mk("TextLabel", {
+        BackgroundTransparency = 1, Text = text, TextColor3 = col or C.TXT,
+        Font = Enum.Font.GothamBold, TextSize = size or 10,
+        TextXAlignment = xa or Enum.TextXAlignment.Center,
+        Position = pos, Size = sz,
+    }, parent)
+end
+
+local held = {}
+local function holdRepeat(btn, fn)
+    btn.MouseButton1Down:Connect(function()
+        local token = {}
+        held[btn] = token
+        fn()
+        task.spawn(function()
+            task.wait(K.HOLD_DELAY)
+            while held[btn] == token do
+                fn()
+                task.wait(K.HOLD_RATE)
+            end
+        end)
+    end)
+    local function release() held[btn] = nil end
+    btn.MouseButton1Up:Connect(release)
+    btn.MouseLeave:Connect(release)
+end
+
+local function num(n)
+    return string.format("%.16g", n)
+end
+
+local function cfStr(cf)
+    local t = { cf:GetComponents() }
+    for i, v in ipairs(t) do t[i] = num(v) end
+    return table.concat(t, ",")
+end
+
+local function parseNums(s)
+    local t = {}
+    for n in s:gmatch("[^,]+") do
+        table.insert(t, tonumber((n:gsub("%s", ""))))
+    end
+    return t
+end
+
+local function stripName(n)
+    return (n:gsub("%s*%[[^%]]*%]%s*$", ""))
+end
+
+local function isCraftName(n)
+    return CRAFT_SET[stripName(n)] == true
+end
+
+local function fmtSigned(n)
+    return (n >= 0 and "+" or "") .. string.format("%.0f", n)
+end
+
+local function degOf(yaw)
+    local d = math.floor(math.deg(yaw) + 0.5) % 360
+    return d .. "°"
+end
+
+local function setStatus(t)
+    G.statusLbl.Text = t
+end
+
+local function formatTime(sec)
+    sec = math.floor(sec + 0.5)
+    if sec < 60 then return tostring(sec) end
+    if sec < 3600 then
+        return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+    end
+    return string.format("%d:%02d:%02d",
+        math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60)
+end
+
+-- ══════════════════════════════════════
+--  MAIN GUI (tabbed)
+-- ══════════════════════════════════════
+do
+    G.gui = mk("ScreenGui", {
+        Name = "SimpleCopyPasteGUI", ResetOnSpawn = false, DisplayOrder = 99,
+    }, player:WaitForChild("PlayerGui"))
+
+    G.frame = mk("Frame", {
+        Size = UDim2.new(0, L.W, 0, L.HEADER_H + L.BODY_H),
+        Position = UDim2.new(0.5, -L.W / 2, 0.5, -(L.HEADER_H + L.BODY_H) / 2),
+        BackgroundColor3 = C.BG, BorderSizePixel = 0,
+        Active = true, Draggable = true,
+    }, G.gui)
+    corner(G.frame, 12)
+    stroke(G.frame, Color3.fromRGB(40, 40, 60))
+
+    G.header = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, L.HEADER_H),
+        BackgroundColor3 = C.TOPBAR, BorderSizePixel = 0,
+    }, G.frame)
+    corner(G.header, 12)
+
+    label(G.header, "096 Copy & Paste", 13, C.TXT, UDim2.new(0, 12, 0, 0), UDim2.new(1, -90, 1, 0),
+        Enum.TextXAlignment.Left)
+
+    G.closeBtn = button(G.header, "X", C.CLOSE, Color3.fromRGB(255, 210, 210),
+        UDim2.new(1, -28, 0.5, -11), UDim2.new(0, 22, 0, 22))
+    G.minimizeBtn = button(G.header, "–", C.SURF2, C.MUTED,
+        UDim2.new(1, -54, 0.5, -11), UDim2.new(0, 22, 0, 22))
+
+    G.body = mk("Frame", {
+        Position = UDim2.new(0, 0, 0, L.HEADER_H), Size = UDim2.new(1, 0, 0, L.BODY_H),
+        BackgroundTransparency = 1,
+    }, G.frame)
+    local B = G.body
+    local P, Gp, R, Sm = L.PAD, L.GAP, L.ROW, L.SMALL
+    local FT = L.FOOT_Y
+
+    -- One scrolling page per tab; only the selected one is visible
+    G.pages = {}
+    local function page(name)
+        local f = mk("ScrollingFrame", {
+            Position = UDim2.new(0, 0, 0, 36), Size = UDim2.new(1, 0, 0, L.PAGE_H),
+            BackgroundTransparency = 1, BorderSizePixel = 0,
+            ScrollBarThickness = 3, CanvasSize = UDim2.new(0, 0, 0, 0),
+            Visible = false,
+        }, B)
+        G.pages[name] = f
+        return f
+    end
+    local cp = page("COPY")
+    local pl = page("PLACE")
+    G.gridPage = page("GRID")
+    local tl = page("TOOLS")
+
+    -- Tab bar
+    G.tabBtns = {}
+    local TAB_W = (L.TRACK_W - 12) / 4
+    local tabBar = mk("Frame", {
+        Position = UDim2.new(0, P, 0, 6), Size = UDim2.new(0, L.TRACK_W, 0, 24),
+        BackgroundTransparency = 1,
+    }, B)
+    
+    -- Sizes the window to the selected tab's content and moves the footer under it
+    local PAGE_TOP, FOOT_H = 36, 93
+    local function layoutFor(name)
+        local canvasH = G.pages[name].CanvasSize.Y.Offset
+        local pageH = math.min(math.max(canvasH, 40), L.PAGE_H)
+        for _, f in pairs(G.pages) do f.Size = UDim2.new(1, 0, 0, pageH) end
+
+        local footY = PAGE_TOP + pageH + 4
+        G.footer.Position = UDim2.new(0, 0, 0, footY)
+
+        local bodyH = footY + FOOT_H + 6
+        L.BODY_H = bodyH
+        G.body.Size = UDim2.new(1, 0, 0, bodyH)
+        G.frame.Size = UDim2.new(0, L.W, 0, L.HEADER_H + bodyH)
+    end
+
+    local function selectTab(name)
+        for n, f in pairs(G.pages) do f.Visible = (n == name) end
+        for n, b in pairs(G.tabBtns) do
+            b.BackgroundColor3 = (n == name) and C.ACCENT or C.SURF2
+            b.TextColor3 = (n == name) and Color3.fromRGB(230, 235, 255) or C.MUTED
+        end
+        layoutFor(name)
+    end
+    for i, name in ipairs({ "COPY", "PLACE", "GRID", "TOOLS" }) do
+        local b = button(tabBar, name, C.SURF2, C.MUTED,
+            UDim2.new(0, (i - 1) * (TAB_W + 4), 0, 0), UDim2.new(0, TAB_W, 1, 0), 9)
+        G.tabBtns[name] = b
+        b.MouseButton1Click:Connect(function() selectTab(name) end)
+    end
+
+    -- Footer: a container that moves up or down with the height of the current tab
+    G.footer = mk("Frame", {
+        Position = UDim2.new(0, 0, 0, L.PAGE_H + 40), Size = UDim2.new(1, 0, 0, 100),
+        BackgroundTransparency = 1,
+    }, B)
+    local FB = G.footer
+    G.infoLbl = label(FB, "Nothing copied", 9, C.MUTED,
+        UDim2.new(0, P, 0, 2), UDim2.new(1, -P * 2, 0, 14))
+    G.infoLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    G.statusLbl = label(FB, "Idle", 9, C.MUTED,
+        UDim2.new(0, P, 0, 17), UDim2.new(1, -P * 2, 0, 14))
+    G.statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+    local TW = L.THIRD
+    local function col3(i) return P + (i - 1) * (TW + Gp) end
+    local r1, r2 = 35, 65
+    G.playBtn  = button(FB, "▶ Play", C.SUCCESS, Color3.fromRGB(210, 255, 225),
+        UDim2.new(0, col3(1), 0, r1), UDim2.new(0, TW, 0, R))
+    G.pauseBtn = button(FB, "⏸ Pause", C.IDLE_BG, C.IDLE_TXT,
+        UDim2.new(0, col3(2), 0, r1), UDim2.new(0, TW, 0, R))
+    G.stopBtn  = button(FB, "⏹ Stop", C.DANGER, Color3.fromRGB(255, 255, 255),
+        UDim2.new(0, col3(3), 0, r1), UDim2.new(0, TW, 0, R))
+    G.craftBtn = button(FB, "🔨 CRAFT [", Color3.fromRGB(180, 110, 30), Color3.fromRGB(255, 245, 225),
+        UDim2.new(0, col3(1), 0, r2), UDim2.new(0, TW, 0, R), 10)
+    G.dropBtn  = button(FB, "⬇ DROP ]", Color3.fromRGB(30, 110, 160), Color3.fromRGB(225, 245, 255),
+        UDim2.new(0, col3(2), 0, r2), UDim2.new(0, TW, 0, R), 10)
+    G.autoBtn  = button(FB, "AUTO: OFF", C.SURF2, C.TXT,
+        UDim2.new(0, col3(3), 0, r2), UDim2.new(0, TW, 0, R), 10)
+
+    -- COPY page
+    local y = Gp
+    G.targetBox = mk("TextBox", {
+        Text = "", PlaceholderText = "Empty = original spot",
+        Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, P, 0, y),
+        Size = UDim2.new(0, 160, 0, Sm),
+    }, cp)
+    corner(G.targetBox, 5)
+    G.setBtn = button(cp, "SET", Color3.fromRGB(40, 50, 70), Color3.fromRGB(140, 180, 255),
+        UDim2.new(0, 178, 0, y), UDim2.new(0, 50, 0, Sm), 10)
+
+    y = y + R + Gp
+    G.hlBtn = button(cp, "HIGHLIGHT: OFF", C.SURF2, C.TXT,
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    G.spawnBtn = button(cp, "SPAWN: OFF", C.SURF2, C.TXT,
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+
+    y = y + R + Gp
+    G.singleBtn = button(cp, "1 PLAYER", C.SURF2, C.TXT,
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    G.multiBtn = button(cp, "MULTI PLAYER", C.SURF2, C.TXT,
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+
+    y = y + R + Gp
+    G.widthBox = mk("TextBox", {
+        Text = tostring(K.BOX_SIZE.X), PlaceholderText = "Width", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, P, 0, y),
+        Size = UDim2.new(0, L.THIRD, 0, R),
+    }, cp)
+    corner(G.widthBox, 7)
+    G.heightBox = mk("TextBox", {
+        Text = tostring(K.BOX_SIZE.Y), PlaceholderText = "Height", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, P + L.THIRD + Gp, 0, y),
+        Size = UDim2.new(0, L.THIRD, 0, R),
+    }, cp)
+    corner(G.heightBox, 7)
+    G.lengthBox = mk("TextBox", {
+        Text = tostring(K.BOX_SIZE.Z), PlaceholderText = "Length", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, P + (L.THIRD + Gp) * 2, 0, y),
+        Size = UDim2.new(0, L.THIRD, 0, R),
+    }, cp)
+    corner(G.lengthBox, 7)
+
+    y = y + R + Gp
+    G.sliderLbl = label(cp, "", 10, C.MUTED,
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, 16), Enum.TextXAlignment.Left)
+    y = y + 24
+    G.sliderTrackY = y
+    local trackFrame = mk("Frame", {
+        Position = UDim2.new(0, P, 0, y - 3),
+        Size = UDim2.new(0, L.TRACK_W, 0, 6),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    }, cp)
+    corner(trackFrame, 3)
+    mk("UIGradient", { Color = ColorSequence.new(C.SLIDER_RED, C.SLIDER_BLUE) }, trackFrame)
+    G.sliderKnob = mk("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, P, 0, y),
+        Size = UDim2.new(0, 14, 0, 14),
+        BackgroundColor3 = Color3.fromRGB(245, 245, 255), BorderSizePixel = 0,
+    }, cp)
+    corner(G.sliderKnob, 7)
+    stroke(G.sliderKnob, Color3.fromRGB(40, 40, 60))
+    label(cp, "-150", 9, C.MUTED, UDim2.new(0, P, 0, y + 8),
+        UDim2.new(0, 40, 0, 12), Enum.TextXAlignment.Left)
+    label(cp, "+150", 9, C.MUTED, UDim2.new(1, -P - 40, 0, y + 8),
+        UDim2.new(0, 40, 0, 12), Enum.TextXAlignment.Right)
+    G.sliderHit = mk("TextButton", {
+        Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+        Position = UDim2.new(0, P, 0, y - 10),
+        Size = UDim2.new(0, L.TRACK_W, 0, 20),
+    }, cp)
+
+    y = y + 24 + Gp
+    G.copyBtn = button(cp, "COPY", C.ACCENT, Color3.fromRGB(230, 235, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R))
+    y = y + R + Gp
+    G.sendBtn = button(cp, "SEND TO DB", Color3.fromRGB(20, 110, 120), Color3.fromRGB(210, 250, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R))
+    y = y + R + Gp
+    G.fetchFsBtn = button(cp, "FETCH DB", Color3.fromRGB(40, 80, 120), Color3.fromRGB(205, 230, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    G.fetchBtn = button(cp, "FETCH PASTE", Color3.fromRGB(60, 45, 110), Color3.fromRGB(225, 220, 255),
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    cp.CanvasSize = UDim2.new(0, 0, 0, y + R + Gp)
+
+    -- PLACE page
+    y = Gp
+    G.markBtn = button(pl, "MARK", Color3.fromRGB(30, 110, 80), Color3.fromRGB(210, 255, 225),
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R))
+    G.clearBtn = button(pl, "CLEAR MARK", C.SURF2, C.MUTED,
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R))
+
+    y = y + R + Gp
+    G.removeMarkBtn = button(pl, "REMOVE MARK: OFF", C.SURF2, C.TXT,
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 10)
+
+    y = y + R + Gp
+    G.rotSpecs = {
+        { text = "◀" .. K.ROT_BIG,   deg = -K.ROT_BIG },
+        { text = "◀" .. K.ROT_SMALL, deg = -K.ROT_SMALL },
+        { text = "RST",              deg = "reset" },
+        { text = K.ROT_SMALL .. "▶", deg = K.ROT_SMALL },
+        { text = K.ROT_BIG .. "▶",   deg = K.ROT_BIG },
+    }
+    G.rotBtns = {}
+    for i, s in ipairs(G.rotSpecs) do
+        G.rotBtns[i] = button(pl, s.text, C.SURF2, C.TXT,
+            UDim2.new(0, P + (i - 1) * (L.ROT_W + L.ROT_GAP), 0, y),
+            UDim2.new(0, L.ROT_W, 0, R), 10)
+    end
+
+    local tiltDefs = {
+        { key = "pitch", caption = "TILT · ▲ nose up   ▼ nose down" },
+        { key = "side",  caption = "SIDE · ▲ right edge up" },
+        { key = "flip",  caption = "FLIP · ▲ front backflip   ▼ behind backflip" },
+    }
+    G.tiltSpecs = {
+        { text = "▲" .. K.ROT_BIG,   deg = K.ROT_BIG },
+        { text = "▲" .. K.ROT_SMALL, deg = K.ROT_SMALL },
+        { text = "RST",              deg = "reset" },
+        { text = "▼" .. K.ROT_SMALL, deg = -K.ROT_SMALL },
+        { text = "▼" .. K.ROT_BIG,   deg = -K.ROT_BIG },
+    }
+    G.tiltRows = {}
+    for _, def in ipairs(tiltDefs) do
+        y = y + R + Gp
+        label(pl, def.caption, 9, C.MUTED,
+            UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, 12), Enum.TextXAlignment.Left)
+        y = y + 13
+        local btns = {}
+        for i, s in ipairs(G.tiltSpecs) do
+            btns[i] = button(pl, s.text, C.SURF2, C.TXT,
+                UDim2.new(0, P + (i - 1) * (L.ROT_W + L.ROT_GAP), 0, y),
+                UDim2.new(0, L.ROT_W, 0, R), 10)
+        end
+        table.insert(G.tiltRows, { key = def.key, btns = btns })
+    end
+
+    y = y + R + Gp
+    G.downBtn = button(pl, "▼ DOWN", C.SURF2, C.TXT, UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R))
+    G.upBtn   = button(pl, "▲ UP", C.SURF2, C.TXT, UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R))
+
+    y = y + R + Gp
+    G.leftBtn  = button(pl, "◀ LEFT", C.SURF2, C.TXT, UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R))
+    G.rightBtn = button(pl, "RIGHT ▶", C.SURF2, C.TXT, UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R))
+
+    y = y + R + Gp
+    G.fwdBtn  = button(pl, "▲ FORWARD", C.SURF2, C.TXT, UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R))
+    G.backBtn = button(pl, "▼ BACKWARD", C.SURF2, C.TXT, UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R))
+    pl.CanvasSize = UDim2.new(0, 0, 0, y + R + Gp)
+
+    -- TOOLS page
+    y = Gp
+    label(tl, "House", 10, C.MUTED, UDim2.new(0, P, 0, y), UDim2.new(0, 50, 0, Sm), Enum.TextXAlignment.Left)
+    G.houseBox = mk("TextBox", {
+        Text = "", PlaceholderText = "Newest", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, L.FIELD_X, 0, y),
+        Size = UDim2.new(1, -L.FIELD_X - P, 0, Sm),
+    }, tl)
+    corner(G.houseBox, 5)
+
+    y = y + Sm + Gp
+    label(tl, "Time", 10, C.MUTED, UDim2.new(0, P, 0, y), UDim2.new(0, 50, 0, Sm), Enum.TextXAlignment.Left)
+    G.timerLbl = mk("TextLabel", {
+        Text = "0", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        Position = UDim2.new(0, L.FIELD_X, 0, y),
+        Size = UDim2.new(1, -L.FIELD_X - P, 0, Sm),
+    }, tl)
+    corner(G.timerLbl, 5)
+
+    y = y + Sm + Gp
+    label(tl, "Delete", 10, C.MUTED, UDim2.new(0, P, 0, y), UDim2.new(0, 50, 0, Sm), Enum.TextXAlignment.Left)
+    G.delDocBox = mk("TextBox", {
+        Text = "", PlaceholderText = "#", Font = Enum.Font.GothamBold, TextSize = 11,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, L.FIELD_X, 0, y),
+        Size = UDim2.new(1, -L.FIELD_X - P - 78, 0, Sm),
+    }, tl)
+    corner(G.delDocBox, 5)
+    G.delDocBtn = button(tl, "DELETE", C.DANGER, Color3.fromRGB(255, 255, 255),
+        UDim2.new(1, -P - 70, 0, y), UDim2.new(0, 70, 0, Sm), 10)
+
+    y = y + Sm + Gp + 6
+    G.deleteGhostBtn = button(tl, "🧹 CLEAR GHOSTS", C.IDLE_BG, Color3.fromRGB(235, 235, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    G.deleteAllBtn = button(tl, "🗑 DELETE ALL", C.DANGER, Color3.fromRGB(255, 255, 255),
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+
+    y = y + R + Gp
+    G.autoBuildBtn = button(tl, "AUTO BUILD: OFF", C.SURF2, C.TXT,
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 10)
+
+    y = y + R + Gp
+    G.filterBox = mk("TextBox", {
+        Text = "", PlaceholderText = "Filter item (empty = copy all)", Font = Enum.Font.GothamBold, TextSize = 10,
+        BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+        ClearTextOnFocus = false, Position = UDim2.new(0, P, 0, y),
+        Size = UDim2.new(1, -P * 2, 0, R),
+    }, tl)
+    corner(G.filterBox, 7)
+    tl.CanvasSize = UDim2.new(0, 0, 0, y + R + Gp)
+
+    selectTab("COPY")
+end
+
+-- ══════════════════════════════════════
+--  COPY & PASTE LOGIC
+-- ══════════════════════════════════════
+local function getOwner(inst)
+    local node = inst
+    while node and node ~= workspace do
+        for _, a in ipairs(K.OWNER_NAMES) do
+            local v = node:GetAttribute(a)
+            if type(v) == "string" and v ~= "" then return v end
+            if type(v) == "number" then
+                local p = Players:GetPlayerByUserId(v)
+                if p then return p.Name end
+            end
+            local child = node:FindFirstChild(a)
+            if child then
+                if child:IsA("StringValue") and child.Value ~= "" then return child.Value end
+                if child:IsA("ObjectValue") and child.Value then return child.Value.Name end
+            end
+        end
+
+        local bracket = node.Name:match("%[([^%]]+)%]%s*$")
+        if bracket and bracket ~= "" then return bracket end
+
+        node = node.Parent
+    end
+    return nil
+end
+
+local function ownersOf(parts)
+    local seen, list = {}, {}
+    for _, p in ipairs(parts) do
+        local o = getOwner(p)
+        if o and not seen[o] then
+            seen[o] = true
+            table.insert(list, o)
+        end
+    end
+    table.sort(list)
+    return table.concat(list, ", ")
+end
+
+local function getRoot()
+    local c = player.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function isCharacterPart(p)
+    local c = player.Character
+    return c ~= nil and p:IsDescendantOf(c)
+end
+
+local function isToolPart(p)
+    local par = p.Parent
+    return par ~= nil and (par.Name == K.PREVIEW_NAME or par.Name == K.SPAWN_NAME
+        or par.Name == K.DEL_PREVIEW_NAME or par.Name == K.PIECE_PREVIEW_NAME)
+end
+
+local function isUsablePart(p)
+    return p:IsA("BasePart")
+        and not p:IsA("Terrain")
+        and not K.IGNORE[p.Name]
+        and not isCharacterPart(p)
+        and not isToolPart(p)
+end
+
+local function floodStructure(startPart, owner, multi)
+    local ownerCache = {}
+    local function ownerOf(p)
+        local o = ownerCache[p]
+        if o == nil then
+            o = getOwner(p) or false
+            ownerCache[p] = o
+        end
+        return o
+    end
+
+    local function accept(p)
+        if not isUsablePart(p) then return false end
+        local o = ownerOf(p)
+        if o == false then
+            local s = p.Size
+            return math.max(s.X, s.Y, s.Z) <= K.MAX_LOOSE
+        end
+        if multi then return true end
+        return o == owner
+    end
+
+    local seen  = { [startPart] = true }
+    local out   = { startPart }
+    local queue = { startPart }
+    local head  = 1
+    local m     = Vector3.new(K.TOUCH_MARGIN, K.TOUCH_MARGIN, K.TOUCH_MARGIN)
+
+    while head <= #queue and #out < K.MAX_PARTS do
+        local p = queue[head]
+        head += 1
+
+        local overlap = OverlapParams.new()
+        overlap.FilterType = Enum.RaycastFilterType.Exclude
+        local ex = {}
+        if player.Character then table.insert(ex, player.Character) end
+        if S.markModel then table.insert(ex, S.markModel) end
+        if S.piecePreviewModel then table.insert(ex, S.piecePreviewModel) end
+        if S.spawnFolder then table.insert(ex, S.spawnFolder) end
+        overlap.FilterDescendantsInstances = ex
+
+        local hits = workspace:GetPartBoundsInBox(p.CFrame, p.Size + m * 2, overlap)
+        for _, q in ipairs(hits) do
+            if not seen[q] and accept(q) then
+                seen[q] = true
+                table.insert(out, q)
+                table.insert(queue, q)
+            end
+        end
+
+        if head % 150 == 0 then task.wait() end
+    end
+
+    return out
+end
+
+local function itemOf(part)
+    local node, fallback = part, nil
+    while node and node ~= workspace do
+        if CRAFT_SET[stripName(node.Name)] then return node, stripName(node.Name) end
+        if not fallback and node:IsA("Model") then fallback = node end
+        node = node.Parent
+    end
+    if fallback then return fallback, stripName(fallback.Name) end
+    return part, stripName(part.Name)
+end
+
+local function filterCraftableParts(parts)
+    local out = {}
+    for _, p in ipairs(parts) do
+        local _, name = itemOf(p)
+        if CRAFT_SET[name] then table.insert(out, p) end
+    end
+    return out
+end
+
+-- Filter from the TOOLS textbox: match a craftable item name (case-insensitive)
+local function craftNameMatch(text)
+    local want = string.lower(text)
+    for name in pairs(CRAFT_SET) do
+        if string.lower(name) == want then return name end
+    end
+    return nil
+end
+
+local function applyTypeFilter(parts)
+    local raw = G.filterBox.Text:match("^%s*(.-)%s*$")
+    if raw == "" then return parts end
+    local exact = craftNameMatch(raw)
+    if not exact then return {} end
+    local out = {}
+    for _, p in ipairs(parts) do
+        local _, name = itemOf(p)
+        if name == exact then table.insert(out, p) end
+    end
+    return out
+end
+
+local function noMatchMsg(base)
+    local raw = G.filterBox.Text:match("^%s*(.-)%s*$")
+    if raw == "" then return base end
+    if not craftNameMatch(raw) then
+        return "❌ '" .. raw .. "' isn't in the craftable list"
+    end
+    return "❌ No '" .. raw .. "' here"
+end
+
+local function buildPieces(parts)
+    local byNode, order = {}, {}
+    for _, p in ipairs(parts) do
+        local node, name = itemOf(p)
+        if not byNode[node] then
+            byNode[node] = { name = name, parts = {} }
+            table.insert(order, node)
+        end
+        table.insert(byNode[node].parts, p)
+    end
+
+    local out, partIdx = {}, {}
+    for pi, node in ipairs(order) do
+        local rec = byNode[node]
+        for _, p in ipairs(rec.parts) do partIdx[p] = pi end
+        local cf
+        if node:IsA("Model") then
+            cf = node:GetPivot()
+        elseif node:IsA("BasePart") then
+            cf = node.CFrame
+        else
+            cf = rec.parts[1].CFrame
+        end
+        table.insert(out, {
+            item = rec.name,
+            cf = cf,
+            craftable = CRAFT_SET[rec.name] == true,
+        })
+    end
+    return out, partIdx
+end
+
+local function computeAnchor(parts)
+    local minX, maxX, minZ, maxZ, minY = math.huge, -math.huge, math.huge, -math.huge, math.huge
+    for _, p in ipairs(parts) do
+        local pos, half = p.Position, p.Size / 2
+        minX = math.min(minX, pos.X - half.X)
+        maxX = math.max(maxX, pos.X + half.X)
+        minZ = math.min(minZ, pos.Z - half.Z)
+        maxZ = math.max(maxZ, pos.Z + half.Z)
+        minY = math.min(minY, pos.Y - half.Y)
+    end
+    return CFrame.new((minX + maxX) / 2, minY, (minZ + maxZ) / 2)
+end
+
+local function clearHighlight()
+    for _, h in ipairs(S.highlights) do h:Destroy() end
+    S.highlights = {}
+end
+
+-- Stop button while highlighting: aborts any selection or highlight pass
+-- still running, clears the highlight and turns HIGHLIGHT off.
+local function cancelHighlight()
+    S.highlightGen += 1
+    S.selectGen += 1
+    clearHighlight()
+    S.selected = nil
+    S.hlOn = false
+    G.hlBtn.Text = "HIGHLIGHT: OFF"
+    G.hlBtn.BackgroundColor3 = C.SURF2
+    G.infoLbl.Text = "Nothing copied"
+    setStatus("⏹ Highlight stopped")
+end
+
+-- Returns true when every part got highlighted, false if a newer pass or Stop aborted it
+local function applyHighlight(parts)
+    clearHighlight()
+    S.highlightGen += 1
+    local gen = S.highlightGen
+    local total = #parts
+
+    for i, p in ipairs(parts) do
+        if S.highlightGen ~= gen then return false end
+
+        local h = mk("Highlight", {
+            FillColor = K.HL_COLOR, OutlineColor = K.HL_COLOR,
+            FillTransparency = 0.5, OutlineTransparency = 0,
+            DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+            Adornee = p,
+        }, workspace)
+        table.insert(S.highlights, h)
+
+        if i % K.HL_CHUNK == 0 then
+            setStatus(string.format("Highlighting %d/%d...", i, total))
+            task.wait()
+            if S.highlightGen ~= gen then return false end
+        end
+    end
+    return true
+end
+
+-- Returns false when the selection was aborted (caller must not report success)
+local function commitSelection(parts, ownerLabel)
+    local pieces, partIdx = buildPieces(parts)
+    local anchorCF        = computeAnchor(parts)
+
+    local entries = {}
+    for _, p in ipairs(parts) do
+        table.insert(entries, {
+            localCF = anchorCF:ToObjectSpace(p.CFrame),
+            size = p.Size,
+            shape = p:IsA("Part") and p.Shape or nil,
+            piece = partIdx[p] or 1,
+        })
+    end
+
+    if not applyHighlight(parts) then return false end
+    S.selected = { owner = ownerLabel, pieces = pieces, entries = entries, anchorCF = anchorCF }
+
+    G.infoLbl.Text = string.format("%s · %d parts · %d pieces", ownerLabel, #parts, #pieces)
+    setStatus("Structure selected")
+    return true
+end
+
+local function sectionize(pieces, anchorCF)
+    local minX, maxX, minY, maxY, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge, math.huge, -math.huge
+    local locals = {}
+    for i, p in ipairs(pieces) do
+        local lp = anchorCF:ToObjectSpace(p.cf).Position
+        locals[i] = lp
+        minX = math.min(minX, lp.X); maxX = math.max(maxX, lp.X)
+        minY = math.min(minY, lp.Y); maxY = math.max(maxY, lp.Y)
+        minZ = math.min(minZ, lp.Z); maxZ = math.max(maxZ, lp.Z)
+    end
+
+    local buckets = {}
+    for _, name in ipairs(K.SECTION_ORDER) do buckets[name] = {} end
+
+    for i, p in ipairs(pieces) do
+        local lp = locals[i]
+        local sec
+        if lp.Y - minY <= K.FLOOR_TOL then
+            sec = "Floor"
+        elseif maxY - lp.Y <= K.ROOF_TOL then
+            sec = "Roof"
+        else
+            local dists = {
+                { "Front", maxZ - lp.Z },
+                { "Right", maxX - lp.X },
+                { "Back",  lp.Z - minZ },
+                { "Left",  lp.X - minX },
+            }
+            local best, bestD = "Front", math.huge
+            for _, d in ipairs(dists) do
+                if d[2] < bestD then best, bestD = d[1], d[2] end
+            end
+            sec = best
+        end
+        table.insert(buckets[sec], { piece = p, section = sec, lp = lp })
+    end
+
+    return buckets
+end
+
+local function buildRowOrder(bucket, section)
+    local rowKeyFn, colKeyFn, rowDesc, colDesc
+
+    if section == "Floor" or section == "Roof" then
+        rowKeyFn = function(lp) return lp.Z end
+        colKeyFn = function(lp) return lp.X end
+        rowDesc, colDesc = true, false
+    elseif section == "Front" then
+        rowKeyFn = function(lp) return lp.Y end
+        colKeyFn = function(lp) return lp.X end
+        rowDesc, colDesc = false, false
+    elseif section == "Right" then
+        rowKeyFn = function(lp) return lp.Y end
+        colKeyFn = function(lp) return lp.Z end
+        rowDesc, colDesc = false, true
+    elseif section == "Back" then
+        rowKeyFn = function(lp) return lp.Y end
+        colKeyFn = function(lp) return lp.X end
+        rowDesc, colDesc = false, true
+    else
+        rowKeyFn = function(lp) return lp.Y end
+        colKeyFn = function(lp) return lp.Z end
+        rowDesc, colDesc = false, false
+    end
+
+    table.sort(bucket, function(a, b)
+        local ka, kb = rowKeyFn(a.lp), rowKeyFn(b.lp)
+        if rowDesc then return ka > kb end
+        return ka < kb
+    end)
+
+    local rows, current, rowStart = {}, nil, nil
+    for _, e in ipairs(bucket) do
+        local k = rowKeyFn(e.lp)
+        if not current or math.abs(k - rowStart) > K.ROW_TOL then
+            current = {}
+            table.insert(rows, current)
+            rowStart = k
+        end
+        table.insert(current, e)
+    end
+
+    local out = {}
+    for _, row in ipairs(rows) do
+        table.sort(row, function(a, b)
+            local ca, cb = colKeyFn(a.lp), colKeyFn(b.lp)
+            if colDesc then return ca > cb end
+            return ca < cb
+        end)
+        for _, e in ipairs(row) do table.insert(out, e) end
+    end
+    return out
+end
+
+local function getRemotes()
+    local r = RS:FindFirstChild("Remotes")
+    if r and r:FindFirstChild("Craft") and r:FindFirstChild("Drop") then return r end
+    return nil
+end
+
+local function readTarget()
+    local t = G.targetBox.Text:match("^%s*(.-)%s*$")
+    if t == "" then return nil end
+    local x = tonumber(t:match("X:%s*(%-?[%d%.]+)"))
+    local y = tonumber(t:match("Y:%s*(%-?[%d%.]+)"))
+    local z = tonumber(t:match("Z:%s*(%-?[%d%.]+)"))
+    if not x and not y and not z then return nil end
+    return Vector3.new(x or 0, y or 0, z or 0)
+end
+
+local function parseBlueprint(text)
+    local owner, anchorCF
+    local pieces, entries = {}, {}
+    local mode = nil
+
+    for line in text:gmatch("[^\r\n]+") do
+        local s = line:match("^%s*(.-)%s*$")
+        if s:sub(1, 7) == "PLAYER:" then
+            owner = s:sub(8):match("^%s*(.-)%s*$")
+        elseif s:sub(1, 7) == "ANCHOR:" then
+            local n = parseNums(s:sub(8))
+            if #n == 12 then anchorCF = CFrame.new(table.unpack(n)) end
+        elseif s == "PIECES:" then
+            mode = "pieces"
+        elseif s == "PARTS:" then
+            mode = "parts"
+        elseif mode == "pieces" then
+            local name, nums = s:match("^%d+%.%s*(.-)%s*|%s*(.+)$")
+            if name then
+                local n = parseNums(nums)
+                if #n == 12 then
+                    table.insert(pieces, {
+                        item = name,
+                        cf = CFrame.new(table.unpack(n)),
+                        craftable = CRAFT_SET[name] == true,
+                    })
+                end
+            end
+        elseif mode == "parts" then
+            local fields = {}
+            for f in (s .. "|"):gmatch("(.-)|") do
+                table.insert(fields, (f:match("^%s*(.-)%s*$")))
+            end
+            if fields[1] == "P" and fields[2] and fields[3] and fields[4] then
+                local size = parseNums(fields[2])
+                local n = parseNums(fields[4])
+                if #size == 3 and #n == 12 then
+                    local shape = nil
+                    if fields[3] ~= "none" then
+                        local ok, enumItem = pcall(function() return Enum.PartType[fields[3]] end)
+                        if ok then shape = enumItem end
+                    end
+                    table.insert(entries, {
+                        localCF = CFrame.new(table.unpack(n)),
+                        size = Vector3.new(size[1], size[2], size[3]),
+                        shape = shape,
+                        piece = tonumber(fields[5] or ""),
+                    })
+                end
+            end
+        end
+    end
+
+    if not anchorCF then return nil, "No ANCHOR found in fetched blueprint" end
+    if #pieces == 0 or #entries == 0 then return nil, "No blueprint data in fetched text" end
+
+    for _, e in ipairs(entries) do
+        if not e.piece then
+            local wp = (anchorCF * e.localCF).Position
+            local best, bestD = 1, math.huge
+            for i, pc in ipairs(pieces) do
+                local d = (pc.cf.Position - wp).Magnitude
+                if d < bestD then best, bestD = i, d end
+            end
+            e.piece = best
+        end
+    end
+
+    return {
+        owner = owner or "Unknown",
+        pieces = pieces,
+        entries = entries,
+        anchorCF = anchorCF,
+    }
+end
+
+local function markBase()
+    local yaw  = CFrame.Angles(0, S.markYaw, 0)
+    local off  = yaw * Vector3.new(S.markMoveX, 0, S.markMoveZ)
+    local tilt = CFrame.Angles(S.tilt.pitch, 0, S.tilt.side) * CFrame.Angles(S.tilt.flip, 0, 0)
+    return CFrame.new(S.markPos + Vector3.new(0, S.markLift, 0) + off) * yaw * tilt
+end
+
+local function refreshMark()
+    if not S.markModel or not S.markPos then return end
+    local base = markBase()
+    for _, e in ipairs(S.markEntries) do
+        e.part.CFrame = base * e.localCF
+    end
+end
+
+local function applyMarkVisibility()
+    if S.markModel then
+        for _, c in ipairs(S.markModel:GetChildren()) do
+            if c:IsA("SelectionBox") then
+                c.Visible = not S.markHidden
+            elseif c:IsA("Highlight") then
+                c.Enabled = not S.markHidden
+            end
+        end
+    end
+    for _, e in ipairs(S.markEntries) do
+        e.part.Transparency = S.markHidden and 1 or 0.5
+    end
+end
+
+local function updateInfo()
+    G.infoLbl.Text = string.format("Mark · rot %s · h %s · x%+.0f z%+.0f",
+        degOf(S.markYaw), fmtSigned(S.markLift), S.markMoveX, S.markMoveZ)
+end
+
+local function destroyMark()
+    if S.markModel then S.markModel:Destroy() end
+    S.markModel, S.markEntries, S.markClip, S.markPos = nil, {}, nil, nil
+end
+
+local function resetMarkState()
+    S.markYaw, S.markLift, S.markMoveX, S.markMoveZ = 0, 0, 0, 0
+    S.tilt.pitch, S.tilt.side, S.tilt.flip = 0, 0, 0
+end
+
+local function computeMarkPos(t)
+    local root = getRoot()
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local off = 3
+    if root and hum then
+        off = root.Size.Y / 2 + hum.HipHeight
+    end
+    return Vector3.new(t.X, t.Y - off, t.Z)
+end
+
+local function doMark()
+    if S.run then return end
+    local clip = env.StructureClipboard
+    if not clip or not clip.entries or #clip.entries == 0 then
+        setStatus("❌ Copy, fetch, or generate a structure first")
+        return
+    end
+
+    destroyMark()
+    S.markClip = clip
+
+    local t = readTarget()
+    if t then
+        S.markPos = clip.generated and t or computeMarkPos(t)
+    else
+        S.markPos = clip.anchorCF.Position
+    end
+
+    S.markLift, S.markMoveX, S.markMoveZ = 0, 0, 0
+    S.markModel = mk("Model", { Name = K.PREVIEW_NAME }, workspace)
+
+    for _, e in ipairs(clip.entries) do
+        local p = Instance.new("Part")
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CanTouch = false
+        p.CastShadow = false
+        p.Size = e.size
+        if e.shape then p.Shape = e.shape end
+        p.Material = Enum.Material.ForceField
+        p.Color = K.HL_COLOR
+        p.Transparency = 0.5
+        p.Parent = S.markModel
+        table.insert(S.markEntries, { part = p, localCF = e.localCF })
+
+        mk("SelectionBox", {
+            Adornee = p,
+            Color3 = K.HL_COLOR,
+            LineThickness = K.MARK_LINE,
+            SurfaceTransparency = 1,
+            Transparency = 0,
+        }, S.markModel)
+    end
+
+    mk("Highlight", {
+        FillColor = K.HL_COLOR, OutlineColor = K.HL_COLOR,
+        FillTransparency = 0.6, OutlineTransparency = 0,
+        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+        Adornee = S.markModel,
+    }, S.markModel)
+
+    refreshMark()
+    applyMarkVisibility()
+    updateInfo()
+    if t then
+        setStatus("✅ Mark placed at SET position · adjust or press PLAY")
+    else
+        setStatus("✅ Mark placed at original spot · adjust or press PLAY")
+    end
+end
+
+local function clearMark()
+    if S.run then return end
+    destroyMark()
+    resetMarkState()
+    G.infoLbl.Text = "Mark cleared"
+    setStatus("Mark cleared")
+end
+
+local function rotateMark(deg)
+    if not S.markModel then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    if deg == "reset" then
+        S.markYaw = 0
+    else
+        S.markYaw = S.markYaw + math.rad(deg)
+    end
+    refreshMark()
+    updateInfo()
+    setStatus("Rotation " .. degOf(S.markYaw))
+end
+
+local function liftMark(delta)
+    if not S.markModel then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    S.markLift = S.markLift + delta
+    refreshMark()
+    updateInfo()
+    setStatus("Height " .. fmtSigned(S.markLift))
+end
+
+local function moveMark(dx, dz, name)
+    if not S.markModel then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    S.markMoveX = S.markMoveX + dx
+    S.markMoveZ = S.markMoveZ + dz
+    refreshMark()
+    updateInfo()
+    setStatus(string.format("%s x%+.0f z%+.0f", name, S.markMoveX, S.markMoveZ))
+end
+
+local function clearPiecePreview()
+    if S.piecePreviewModel then S.piecePreviewModel:Destroy() end
+    S.piecePreviewModel = nil
+end
+
+local function showPiecePreview(piece)
+    clearPiecePreview()
+    if not piece or not piece.parts or #piece.parts == 0 or not S.markModel then return end
+
+    local base = markBase()
+    local model = mk("Model", { Name = K.PIECE_PREVIEW_NAME }, workspace)
+
+    for _, e in ipairs(piece.parts) do
+        local p = Instance.new("Part")
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CanTouch = false
+        p.CastShadow = false
+        p.Size = e.size
+        if e.shape then p.Shape = e.shape end
+        p.Material = Enum.Material.ForceField
+        p.Color = K.PIECE_COLOR
+        p.Transparency = 0.5
+        p.CFrame = base * e.localCF
+        p.Parent = model
+
+        mk("SelectionBox", {
+            Adornee = p,
+            Color3 = K.PIECE_COLOR,
+            LineThickness = K.PIECE_LINE,
+            SurfaceTransparency = 1,
+            Transparency = 0,
+        }, model)
+    end
+
+    mk("Highlight", {
+        FillColor = K.PIECE_COLOR, OutlineColor = K.PIECE_COLOR,
+        FillTransparency = 0.5, OutlineTransparency = 0,
+        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+        Adornee = model,
+    }, model)
+
+    S.piecePreviewModel = model
+end
+
+local function ghostKeyword()
+    return string.lower((string.gsub(player.Name, " ", "")))
+end
+
+local function ghostHasTransparency(p)
+    if not p or not p:IsA("BasePart") then return false end
+    return math.floor(p.Transparency * 100 + 0.5) / 100 == 0.65
+end
+
+local function isFinishBlockName(name)
+    return string.find(string.lower(name), string.lower(K.FINISH_ITEM), 1, true) ~= nil
+end
+
+local function ghostIsContainer(obj, keyword)
+    if not obj.Parent then return false end
+    if isFinishBlockName(obj.Name) then return false end
+    if not string.find(string.lower(obj.Name), keyword, 1, true) then return false end
+
+    for _, childName in ipairs(K.GHOST_PARTS) do
+        local d = obj:FindFirstChild(childName)
+        if d and ghostHasTransparency(d) then return true end
+    end
+    for _, c in ipairs(obj:GetChildren()) do
+        if ghostHasTransparency(c) then return true end
+    end
+    return false
+end
+
+local function ghostSweep(keyword)
+    local removed, steps = 0, 0
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if not S.ghostOn then break end
+
+        steps += 1
+        if steps >= K.GHOST_STEPS then
+            steps = 0
+            task.wait()
+            if not S.ghostOn then break end
+        end
+
+        if ghostIsContainer(obj, keyword) then
+            obj:Destroy()
+            removed += 1
+        end
+    end
+    return removed
+end
+
+local function stopGhostLoop()
+    S.ghostOn = false
+    S.ghostGen += 1
+end
+
+local function startGhostLoop()
+    if S.finishing then return end
+    S.ghostGen += 1
+    local gen = S.ghostGen
+    S.ghostOn = true
+
+    task.spawn(function()
+        while S.ghostOn and S.ghostGen == gen and S.run do
+            local t0 = os.clock()
+            local removed = ghostSweep(ghostKeyword())
+            S.ghostRemoved += removed
+
+            if not (S.ghostOn and S.ghostGen == gen) then break end
+            task.wait(math.max(0.02, K.GHOST_INTERVAL - (os.clock() - t0)))
+        end
+    end)
+end
+
+local function ghostOnePass()
+    local prev = S.ghostOn
+    S.ghostOn = true
+    local removed = ghostSweep(ghostKeyword())
+    S.ghostOn = prev
+    S.ghostRemoved += removed
+end
+
+-- Paste right after the ghostOnePass function, before `local function setButtons(playing)`
+workspace.DescendantAdded:Connect(function(obj)
+    if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
+    if not (obj.Parent == workspace or (obj.Parent and obj.Parent.Name == "Interact")) then return end
+    if not string.find(string.lower(obj.Name), string.lower(K.FINISH_ITEM), 1, true) then return end
+    if isToolPart(obj) or isCharacterPart(obj) then return end
+    if getOwner(obj) ~= player.Name then return end
+    if os.clock() - (S.lastCraftT or 0) < 1.5 then return end
+    if os.clock() - (S.lastDropPassT or 0) < 1.5 then return end
+    S.lastDropPassT = os.clock()
+    task.delay(0.3, ghostOnePass)
+end)
+
+local function setButtons(playing)
+    G.playBtn.Active = not playing
+    G.playBtn.BackgroundColor3 = playing and C.IDLE_BG or C.SUCCESS
+    G.playBtn.TextColor3 = playing and C.IDLE_TXT or Color3.fromRGB(210, 255, 225)
+
+    G.pauseBtn.Active = playing
+    G.pauseBtn.BackgroundColor3 = playing and C.ACCENT or C.IDLE_BG
+    G.pauseBtn.TextColor3 = playing and Color3.fromRGB(255, 255, 255) or C.IDLE_TXT
+
+    G.stopBtn.Active = playing
+    G.craftBtn.Active = playing
+    G.dropBtn.Active = playing
+end
+
+local function paintAutoBuild()
+    if not G.autoBuildBtn then return end
+    G.autoBuildBtn.Text = S.autoBuildOn and "AUTO BUILD: ON" or "AUTO BUILD: OFF"
+    G.autoBuildBtn.BackgroundColor3 = S.autoBuildOn and Color3.fromRGB(25, 70, 45) or C.SURF2
+end
+
+local function endRun(msg)
+    stopGhostLoop()
+    S.run = nil
+    S.autoBuildOn = false
+    S.autoBuildGen += 1
+    paintAutoBuild()
+    clearPiecePreview()
+    setButtons(false)
+    G.pauseBtn.Text = "⏸ Pause"
+    setStatus(msg)
+end
+
+local function dropCFOf(piece)
+    if S.markModel and piece.localCF then
+        return markBase() * piece.localCF
+    end
+    return piece.cf
+end
+
+local function updateStepInfo()
+    if not S.run then return end
+    local piece = S.run.list[S.run.idx]
+    if not piece then return end
+    G.infoLbl.Text = string.format("%s · %d/%d · %s", piece.section, S.run.dropped + 1, #S.run.list, piece.item)
+end
+
+local function pickNext(r)
+    local root = getRoot()
+    local origin = root and root.Position
+
+    local best, bestD = nil, math.huge
+    for i, piece in ipairs(r.list) do
+        if not r.done[i] then
+            local d
+            if origin then
+                d = (dropCFOf(piece).Position - origin).Magnitude
+            else
+                d = i
+            end
+            if d < bestD then
+                best, bestD = i, d
+            end
+        end
+    end
+    return best
+end
+
+local function finishBuild()
+    S.finishing = true
+    stopGhostLoop()
+
+    local r = S.run
+    local rem = getRemotes()
+    local okT, errT = true, nil
+    if rem then
+        okT, errT = pcall(function()
+            rem.Craft:FireServer(K.FINISH_ITEM)
+        end)
+    end
+
+    destroyMark()
+    resetMarkState()
+
+    S.markHidden = false
+    G.removeMarkBtn.Text = "REMOVE MARK: OFF"
+    G.removeMarkBtn.BackgroundColor3 = C.SURF2
+
+    local msg = string.format("✅ Done · dropped %d/%d", r.dropped, #r.list)
+    if r.skipped > 0 then msg = msg .. " · skipped " .. r.skipped end
+    if not okT then msg = msg .. " · Tiny Block failed: " .. tostring(errT) end
+    G.infoLbl.Text = "Finished · mark cleared"
+    endRun(msg)
+end
+
+local function advanceAfterDrop()
+    clearPiecePreview()
+    local r = S.run
+
+    r.done[r.idx] = true
+    r.remaining -= 1
+
+    if r.remaining <= 0 then
+        finishBuild()
+        return
+    end
+
+    local nxt = pickNext(r)
+    if not nxt then
+        finishBuild()
+        return
+    end
+
+    r.idx = nxt
+    r.stepCrafted = false
+    updateStepInfo()
+    setStatus(string.format("⬇ Dropped · next closest CRAFT %d/%d", r.dropped + 1, #r.list))
+end
+
+local REACH_MIN, REACH_MAX = 10, 15
+local RETRY_OFFSETS = {
+    Vector3.new(0, 13, 0),   -- up
+    Vector3.new(0, -13, 0),  -- down
+    Vector3.new(-13, 0, 0),  -- left
+    Vector3.new(13, 0, 0),   -- right
+    Vector3.new(0, 0, -13),  -- front
+    Vector3.new(0, 0, 13),   -- backward
+}
+local retryIdx = 0
+
+local function inReach(p, dropPos)
+    local d = (p - dropPos).Magnitude
+    return d >= REACH_MIN and d <= REACH_MAX
+end
+
+local function nudgeInRange(piece)
+    local root = getRoot()
+    if not root then return end
+    retryIdx = retryIdx % #RETRY_OFFSETS + 1
+    local spot = dropCFOf(piece).Position + RETRY_OFFSETS[retryIdx]
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.CFrame = CFrame.new(spot)
+end
+
+local function runDropLoop(r)
+    r.dropping = true
+    r.tries = 0
+    task.spawn(function()
+        while S.run == r do
+            if r.paused then
+                task.wait(0.2)
+            elseif not r.stepCrafted then
+                break
+            else
+                local rem = getRemotes()
+                if not rem then
+                    setStatus("❌ Remotes not found · retrying")
+                    task.wait(K.DROP_RETRY)
+                else
+                    local piece   = r.list[r.idx]
+                    local cf      = dropCFOf(piece)
+                    local dropPos = cf.Position
+                    local rot     = cf - cf.Position
+                    local dropV   = Vector3.new(dropPos.X, dropPos.Y, dropPos.Z)
+                    local dropR   = CFrame.new(0, 0, 0) * rot
+                    local dropCF  = CFrame.new(dropPos) * rot
+
+                    r.tries += 1
+                    local ok, result = pcall(function()
+                        return rem.Drop:InvokeServer(dropV, dropR, true, dropCF)
+                    end)
+                    if S.run ~= r then break end
+
+                    if ok and result ~= false and result ~= nil then
+                        r.dropped += 1
+                        r.tries = 0
+                        advanceAfterDrop()
+                        if S.run ~= r then break end
+                    else
+                        local why = ok and "not landed" or ("error: " .. tostring(result))
+                        setStatus(string.format("↩ Drop %d/%d %s · retry #%d", r.dropped + 1, #r.list, why, r.tries))
+                        if S.autoBuildOn then nudgeInRange(piece) end
+                        task.wait(K.DROP_RETRY)
+                    end
+                end
+            end
+        end
+        r.dropping = false
+    end)
+end
+
+-- ══════════════════════════════════════
+--  RED ARROW (client-only, appears if a crafted piece stays unplaced)
+-- ══════════════════════════════════════
+local ARROW_DELAY = 3 -- seconds a crafted piece can stay unplaced before the arrow appears
+
+local function showArrow(model)
+    if not model or not model.Parent then return end
+
+    -- Invisible anchor above the preview, so the arrow floats over the piece
+    local anchor = mk("Part", {
+        Name = "ArrowAnchor", Anchored = true, CanCollide = false,
+        CanQuery = false, CanTouch = false, CastShadow = false,
+        Transparency = 1, Size = Vector3.new(1, 1, 1),
+        CFrame = model:GetPivot(),
+    }, model)
+
+    local bb = mk("BillboardGui", {
+        AlwaysOnTop = true,
+        Size = UDim2.new(0, 120, 0, 120),
+        StudsOffset = Vector3.new(0, 5, 0),
+        Adornee = anchor,
+    }, anchor)
+
+    local arrow = mk("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 1, 0),
+        Text = "▼",
+        Font = Enum.Font.GothamBlack,
+        TextScaled = true,
+        TextColor3 = Color3.fromRGB(255, 30, 30),
+    }, bb)
+    mk("UIStroke", { Color = Color3.fromRGB(255, 255, 255), Thickness = 2 }, arrow)
+
+    -- Bob up and down so it's easy to spot
+    TweenService:Create(arrow, TweenInfo.new(0.45, Enum.EasingStyle.Sine,
+        Enum.EasingDirection.InOut, -1, true), {
+        Position = UDim2.new(0, 0, 0, -12),
+    }):Play()
+end
+
+local function startArrowTimer(model)
+    if not model then return end
+    task.delay(ARROW_DELAY, function()
+        -- Only show if this is still the same preview, still unplaced, and the run is active
+        if S.piecePreviewModel ~= model then return end
+        if not S.run or not S.run.stepCrafted then return end
+        showArrow(model)
+    end)
+end
+
+local function doCraft(forceDrop)
+    if not S.run then
+        setStatus("❌ Press PLAY first")
+        return
+    end
+    if S.autoBuildOn and not forceDrop then
+        setStatus("❌ Auto build is running, turn it off first")
+        return
+    end
+    if S.run.stepCrafted then
+        setStatus("Already crafted · press DROP")
+        return
+    end
+
+    local rem = getRemotes()
+    if not rem then
+        setStatus("❌ Remotes not found")
+        return
+    end
+
+    local piece = S.run.list[S.run.idx]
+    local ok, err = pcall(function()
+        rem.Craft:FireServer(piece.item)
+    end)
+    if not ok then
+        setStatus("❌ Craft error at " .. (S.run.dropped + 1) .. ": " .. tostring(err))
+        return
+    end
+
+    S.run.stepCrafted = true
+    S.lastCraftT = os.clock()
+    showPiecePreview(piece)
+    startArrowTimer(S.piecePreviewModel)  -- red arrow if still not placed after 3s
+
+    if S.autoOn or forceDrop then
+        setStatus(string.format("🔨 Crafted %d/%d · auto dropping to purple", S.run.dropped + 1, #S.run.list))
+        if not S.run.dropping then runDropLoop(S.run) end
+    else
+        setStatus(string.format("🔨 Crafted %d/%d · purple = drop spot · press DROP", S.run.dropped + 1, #S.run.list))
+    end
+end
+
+local function doDrop()
+    if not S.run then
+        setStatus("❌ Press PLAY first")
+        return
+    end
+    if S.autoBuildOn then
+        setStatus("❌ Auto build is running, turn it off first")
+        return
+    end
+    if not S.run.stepCrafted then
+        setStatus("❌ Craft first")
+        return
+    end
+    if S.run.dropping then
+        setStatus("Dropping · retrying until it lands")
+        return
+    end
+    runDropLoop(S.run)
+end
+
+local function startAutoCraft()
+    if S.autoCraftOn then return end
+    if S.autoBuildOn then
+        setStatus("❌ Auto build is running, turn it off first")
+        return
+    end
+    if not S.run then
+        setStatus("❌ Press PLAY first")
+        return
+    end
+
+    S.autoCraftGen += 1
+    local gen = S.autoCraftGen
+    local r = S.run
+    S.autoCraftOn = true
+    setStatus("⏵ Auto craft running · release ; to stop")
+
+    task.spawn(function()
+        while S.autoCraftOn and S.autoCraftGen == gen and S.run == r do
+            if r.paused then
+                task.wait(0.2)
+            elseif r.dropping then
+                task.wait(0.01)
+            elseif not r.stepCrafted then
+                doCraft(true)
+                if not r.stepCrafted then break end
+                task.wait(0.01)
+            else
+                runDropLoop(r)
+                task.wait(0.01)
+            end
+        end
+        if S.autoCraftGen == gen then
+            S.autoCraftOn = false
+        end
+    end)
+end
+
+local function setHoldCraft(src, on)
+    S.holdCraft[src] = on or nil
+    if next(S.holdCraft) then
+        startAutoCraft()
+    else
+        if S.autoCraftOn then
+            S.autoCraftOn = false
+            if S.run then setStatus("Auto craft stopped") end
+        end
+    end
+end
+
+local function doStop()
+    if not S.run then
+        cancelHighlight()
+        return
+    end
+    local r = S.run
+    S.run = nil
+    endRun(string.format("⏹ Stopped · dropped %d/%d", r.dropped, #r.list))
+end
+
+-- ══════════════════════════════════════
+--  AUTO BUILD (teleport -> craft -> drop, repeat)
+-- ══════════════════════════════════════
+local function teleportNear(dropPos)
+    local root = getRoot()
+    if not root then return false, "no character" end
+
+    -- Stand AUTO_OFFSET studs away, on the side the character already is
+    local flat = Vector3.new(root.Position.X - dropPos.X, 0, root.Position.Z - dropPos.Z)
+    local dir = flat.Magnitude > 0.5 and flat.Unit or Vector3.new(0, 0, 1)
+    local y = root.Position.Y
+    local standPos = Vector3.new(dropPos.X + dir.X * K.AUTO_OFFSET, y, dropPos.Z + dir.Z * K.AUTO_OFFSET)
+    local lookPos = Vector3.new(dropPos.X, y, dropPos.Z)
+    local target = CFrame.lookAt(standPos, lookPos)
+
+    for _ = 1, K.AUTO_TP_TRIES do
+        root = getRoot()
+        if not root then return false, "no character" end
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = target
+        task.wait(K.AUTO_TP_DELAY)
+
+        root = getRoot()
+        if root then
+            local off = Vector3.new(root.Position.X - standPos.X, 0, root.Position.Z - standPos.Z)
+            if off.Magnitude <= K.AUTO_TP_TOL then return true end
+        end
+    end
+    return false, "teleport didn't stick"
+end
+
+local function autoBuildHalt(msg)
+    S.autoBuildOn = false
+    S.autoBuildGen += 1
+    local r = S.run
+    if r then
+        S.run = nil
+        endRun(msg)
+    else
+        paintAutoBuild()
+        setStatus(msg)
+    end
+end
+
+local function runAutoBuild(r, gen)
+    task.spawn(function()
+        local function stillOn()
+            return S.run == r and S.autoBuildOn and S.autoBuildGen == gen
+        end
+
+        while stillOn() do
+            if r.paused then
+                task.wait(0.2)
+            elseif r.dropping then
+                task.wait(0.02)
+            elseif not r.stepCrafted then
+                local piece = r.list[r.idx]
+                if not piece then
+                    autoBuildHalt("❌ Auto build stopped · no piece left to place")
+                    break
+                end
+
+                local dropPos = dropCFOf(piece).Position
+                local root = getRoot()
+                if not (root and inReach(root.Position, dropPos)) then
+                    setStatus(string.format("🤖 Teleporting for piece %d/%d", r.dropped + 1, #r.list))
+                    local ok = teleportNear(dropPos)
+                    if not stillOn() then break end
+                    if not ok then
+                        setStatus("↩ Teleport didn't stick · retrying")
+                        task.wait(0.05)
+                        continue
+                    end
+                end
+
+                doCraft(true)
+                if not stillOn() then break end
+                if not r.stepCrafted then
+                    setStatus("↩ Craft failed · retrying")
+                    task.wait(0.1)
+                end
+            else
+                task.wait(0.02)
+            end
+        end
+    end)
+end
+
+local function startPlayback(isAuto)
+    if S.run then
+        if isAuto then setStatus("❌ Stop playback first") end
+        return
+    end
+    if not isAuto and S.autoBuildOn then
+        setStatus("❌ Auto build is running, turn it off first")
+        return
+    end
+    if not S.markModel or not S.markClip then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    if not getRemotes() then
+        setStatus("❌ Remotes not found")
+        return
+    end
+
+    local generated = S.markClip.generated == true
+    local craftablePieces, skipped = {}, 0
+    for _, p in ipairs(S.markClip.pieces) do
+        if p.craftable and (generated or isCraftName(p.item)) then
+            table.insert(craftablePieces, p)
+        else
+            skipped += 1
+        end
+    end
+    if #craftablePieces == 0 then
+        setStatus("❌ Nothing craftable to paste")
+        return
+    end
+
+    local idxOf = {}
+    for pi, p in ipairs(S.markClip.pieces) do idxOf[p] = pi end
+
+    local partsByPiece = {}
+    for _, e in ipairs(S.markClip.entries) do
+        local k = e.piece or 1
+        partsByPiece[k] = partsByPiece[k] or {}
+        table.insert(partsByPiece[k], { localCF = e.localCF, size = e.size, shape = e.shape })
+    end
+
+    local buckets = sectionize(craftablePieces, S.markClip.anchorCF)
+
+    local rankOf = {}
+    for rank, secName in ipairs(K.SECTION_ORDER) do rankOf[secName] = rank end
+
+    local sorted = {}
+    for _, secName in ipairs(K.SECTION_ORDER) do
+        for _, entry in ipairs(buildRowOrder(buckets[secName], secName)) do
+            table.insert(sorted, entry)
+        end
+    end
+
+    local base = markBase()
+    if S.markClip.generated and S.markClip.owner ~= "Lights" then
+        S.gridPlayBase = base
+    end
+    local list = {}
+    for _, entry in ipairs(sorted) do
+        local p = entry.piece
+        local localCF = S.markClip.anchorCF:ToObjectSpace(p.cf)
+        table.insert(list, {
+            item = p.item,
+            section = entry.section,
+            rank = rankOf[entry.section] or 99,
+            localCF = localCF,
+            cf = base * localCF,
+            parts = partsByPiece[idxOf[p]] or {},
+        })
+    end
+
+    S.run = {
+        list = list,
+        skipped = skipped,
+        idx = 1,
+        dropped = 0,
+        done = {},
+        remaining = #list,
+        stepCrafted = false,
+        paused = false,
+        dropping = false,
+        tries = 0,
+        elapsed = 0,
+    }
+
+    S.run.idx = pickNext(S.run) or 1
+
+    setButtons(true)
+    updateStepInfo()
+    setStatus(string.format("▶ Ready · press CRAFT for closest piece %d/%d", S.run.dropped + 1, #S.run.list))
+
+    S.finishing = false
+    S.ghostRemoved = 0
+    startGhostLoop()
+
+    G.timerLbl.Text = "0"
+    local r = S.run
+    task.spawn(function()
+        local last = os.clock()
+        while S.run == r do
+            local now = os.clock()
+            if not r.paused then
+                r.elapsed += now - last
+            end
+            last = now
+            G.timerLbl.Text = formatTime(r.elapsed)
+            task.wait(0.2)
+        end
+        G.timerLbl.Text = formatTime(r.elapsed)
+    end)
+
+    if isAuto then
+        S.autoBuildOn = true
+        S.autoBuildGen += 1
+        paintAutoBuild()
+        setStatus("🤖 Auto build running · turn it off to stop")
+        runAutoBuild(S.run, S.autoBuildGen)
+    end
+end
+
+local applySpawnHighlight
+
+local function setMode(multi)
+    if S.run then
+        setStatus("❌ Stop playback before switching mode")
+        return
+    end
+    S.multiMode = multi
+
+    G.singleBtn.BackgroundColor3 = multi and C.SURF2 or C.ACCENT
+    G.singleBtn.TextColor3       = multi and C.MUTED or Color3.fromRGB(230, 235, 255)
+    G.multiBtn.BackgroundColor3  = multi and C.ACCENT or C.SURF2
+    G.multiBtn.TextColor3        = multi and Color3.fromRGB(230, 235, 255) or C.MUTED
+
+    clearHighlight()
+    S.selected = nil
+    setStatus(multi and "Mode: MULTI PLAYER" or "Mode: 1 PLAYER")
+
+    if S.spawnOn and S.hlOn and applySpawnHighlight then
+        applySpawnHighlight()
+    end
+end
+
+local function boxKey(b)
+    return tostring(b.CFrame) .. tostring(b.Size)
+end
+
+local function partsInBox()
+    local cf, size = S.spawnBox.CFrame, S.spawnBox.Size
+    local half = size / 2
+
+    local ov = OverlapParams.new()
+    ov.FilterType = Enum.RaycastFilterType.Exclude
+    local ex = {}
+    if player.Character then table.insert(ex, player.Character) end
+    if S.markModel then table.insert(ex, S.markModel) end
+    if S.piecePreviewModel then table.insert(ex, S.piecePreviewModel) end
+    if S.spawnFolder then table.insert(ex, S.spawnFolder) end
+    ov.FilterDescendantsInstances = ex
+
+    local hits = workspace:GetPartBoundsInBox(cf, size, ov)
+    local inside = {}
+    for _, p in ipairs(hits) do
+        if isUsablePart(p) then
+            local lp = cf:PointToObjectSpace(p.Position)
+            if math.abs(lp.X) <= half.X and math.abs(lp.Y) <= half.Y and math.abs(lp.Z) <= half.Z then
+                table.insert(inside, p)
+                if #inside >= K.MAX_PARTS then break end
+            end
+        end
+    end
+
+    local bestOwner, bestDist = nil, math.huge
+    if not S.multiMode then
+        for _, p in ipairs(inside) do
+            if getOwner(p) then
+                local d = (p.Position - cf.Position).Magnitude
+                if d < bestDist then
+                    bestDist, bestOwner = d, getOwner(p)
+                end
+            end
+        end
+    end
+
+    local kept = {}
+    for _, p in ipairs(inside) do
+        local o = getOwner(p)
+        if o then
+            if S.multiMode or o == bestOwner then
+                table.insert(kept, p)
+            end
+        else
+            local s = p.Size
+            if math.max(s.X, s.Y, s.Z) <= K.MAX_LOOSE then
+                table.insert(kept, p)
+            end
+        end
+    end
+
+    return applyTypeFilter(filterCraftableParts(kept)), (bestOwner or "Unknown")
+end
+
+applySpawnHighlight = function()
+    if not S.spawnBox then return end
+    S.spawnKey = boxKey(S.spawnBox)
+
+    if not craftLoaded then
+        setStatus("❌ Craft list not loaded")
+        return
+    end
+
+    local parts, singleOwner = partsInBox()
+    if #parts == 0 then
+        clearHighlight()
+        S.selected = nil
+        G.infoLbl.Text = "Nothing inside the box"
+        setStatus(noMatchMsg("Nothing craftable inside the box"))
+        return
+    end
+
+    local ownerLabel = singleOwner
+    if S.multiMode then
+        local l = ownersOf(parts)
+        if l ~= "" then ownerLabel = l end
+    end
+
+    if not commitSelection(parts, ownerLabel) then return end
+    setStatus(string.format("✅ Inside box: %d parts · now COPY", #parts))
+end
+
+local function spawnCF()
+    local yaw = CFrame.Angles(0, S.spawnYaw, 0)
+    local off = yaw * Vector3.new(S.spawnMoveX, 0, S.spawnMoveZ)
+    return CFrame.new(S.spawnBase + Vector3.new(0, S.spawnLift, 0) + off) * yaw
+end
+
+local function applySpawnPose()
+    if S.spawnOn and S.spawnBox then
+        S.spawnBox.CFrame = spawnCF()
+    end
+end
+
+local function readBoxSize()
+    local w = math.max(K.BOX_MIN, tonumber(G.widthBox.Text)  or K.BOX_SIZE.X)
+    local h = math.max(K.BOX_MIN, tonumber(G.heightBox.Text) or K.BOX_SIZE.Y)
+    local l = math.max(K.BOX_MIN, tonumber(G.lengthBox.Text) or K.BOX_SIZE.Z)
+    return w, h, l
+end
+
+local function applySpawnSize()
+    local w, h, l = readBoxSize()
+    G.widthBox.Text  = tostring(w)
+    G.heightBox.Text = tostring(h)
+    G.lengthBox.Text = tostring(l)
+    if S.spawnOn and S.spawnBox then
+        S.spawnBox.Size = Vector3.new(w, h, l)
+        applySpawnPose()
+    end
+end
+
+local function destroySpawn()
+    if S.spawnLoopConn then S.spawnLoopConn:Disconnect(); S.spawnLoopConn = nil end
+    if S.spawnFolder then S.spawnFolder:Destroy() end
+    S.spawnFolder, S.spawnBox, S.spawnKey = nil, nil, nil
+    S.spawnAcc = 0
+    S.spawnOn = false
+    S.spawnYaw, S.spawnLift, S.spawnMoveX, S.spawnMoveZ = 0, 0, 0, 0
+
+    G.spawnBtn.Text = "SPAWN: OFF"
+    G.spawnBtn.BackgroundColor3 = C.SURF2
+
+    S.hlOn = false
+    G.hlBtn.Text = "HIGHLIGHT: OFF"
+    G.hlBtn.BackgroundColor3 = C.SURF2
+    clearHighlight()
+    S.selected = nil
+    setStatus("Box removed · highlight off")
+end
+
+local function createSpawn()
+    local root = getRoot()
+    if not root then
+        setStatus("❌ No character")
+        return
+    end
+
+    if not S.multiMode then setMode(true) end
+
+    S.spawnBase = root.Position
+    S.spawnYaw, S.spawnLift, S.spawnMoveX, S.spawnMoveZ = 0, 0, 0, 0
+    local w, h, l = readBoxSize()
+
+    S.spawnFolder = mk("Folder", { Name = K.SPAWN_NAME }, workspace)
+    S.spawnBox = mk("Part", {
+        Name = "SpawnBox",
+        Anchored = true, CanCollide = false, CanTouch = false, CastShadow = false,
+        Size = Vector3.new(w, h, l),
+        CFrame = spawnCF(),
+        Color = K.BOX_COLOR,
+        Material = Enum.Material.ForceField,
+        Transparency = S.sliderT(),
+    }, S.spawnFolder)
+
+    mk("SelectionBox", {
+        Adornee = S.spawnBox,
+        Color3 = K.BOX_COLOR,
+        LineThickness = K.BOX_LINE,
+        SurfaceTransparency = 1,
+        Transparency = 0,
+    }, S.spawnFolder)
+
+    S.spawnOn = true
+    S.spawnKey = nil
+    G.spawnBtn.Text = "SPAWN: ON"
+    G.spawnBtn.BackgroundColor3 = Color3.fromRGB(25, 70, 45)
+
+    S.hlOn = false
+    G.hlBtn.Text = "HIGHLIGHT: OFF"
+    G.hlBtn.BackgroundColor3 = C.SURF2
+    clearHighlight()
+    S.selected = nil
+
+    S.spawnLoopConn = RunService.Heartbeat:Connect(function(dt)
+        local box = S.spawnBox
+        if not box or not box.Parent then return end
+
+        local s = box.Size
+        if s.X < K.BOX_MIN or s.Y < K.BOX_MIN or s.Z < K.BOX_MIN then
+            box.Size = Vector3.new(math.max(s.X, K.BOX_MIN), math.max(s.Y, K.BOX_MIN), math.max(s.Z, K.BOX_MIN))
+        end
+
+        if S.hlOn and not S.run then
+            S.spawnAcc += dt
+            if S.spawnAcc >= K.BOX_REFRESH then
+                S.spawnAcc = 0
+                if boxKey(box) ~= S.spawnKey then
+                    applySpawnHighlight()
+                end
+            end
+        end
+    end)
+
+    G.infoLbl.Text = "Box spawned · use the arrows to move and rotate"
+    setStatus("✅ Box spawned · turn on HIGHLIGHT")
+end
+
+local function ctrlRotate(deg)
+    if S.run then return end
+    if S.spawnOn and S.spawnBox then
+        if deg == "reset" then
+            S.spawnYaw = 0
+        else
+            S.spawnYaw = S.spawnYaw + math.rad(deg)
+        end
+        applySpawnPose()
+        setStatus("Box rotation " .. degOf(S.spawnYaw))
+        return
+    end
+    rotateMark(deg)
+end
+
+local function ctrlLift(delta)
+    if S.run then return end
+    if S.spawnOn and S.spawnBox then
+        S.spawnLift = S.spawnLift + delta
+        applySpawnPose()
+        setStatus("Box height " .. fmtSigned(S.spawnLift))
+        return
+    end
+    liftMark(delta)
+end
+
+local function ctrlMove(dx, dz, name)
+    if S.run then return end
+    if S.spawnOn and S.spawnBox then
+        S.spawnMoveX = S.spawnMoveX + dx
+        S.spawnMoveZ = S.spawnMoveZ + dz
+        applySpawnPose()
+        setStatus(string.format("Box %s · x%+.0f z%+.0f", name, S.spawnMoveX, S.spawnMoveZ))
+        return
+    end
+    moveMark(dx, dz, name)
+end
+
+local function ctrlTilt(axis, deg)
+    if S.run then return end
+    if not S.markModel then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    if deg == "reset" then
+        S.tilt[axis] = 0
+    else
+        S.tilt[axis] = S.tilt[axis] + math.rad(deg)
+    end
+    refreshMark()
+    updateInfo()
+    local names = { pitch = "Tilt", side = "Side", flip = "Flip" }
+    setStatus(string.format("%s %s", names[axis] or "Tilt", degOf(S.tilt[axis])))
+end
+
+function S.sliderT()
+    local p = (S.sliderValue - K.SL_MIN) / (K.SL_MAX - K.SL_MIN)
+    return p * C.BOX_MAX_TRANS
+end
+
+local function setSliderValue(v)
+    S.sliderValue = math.clamp(math.floor(v + 0.5), K.SL_MIN, K.SL_MAX)
+    local rel = (S.sliderValue - K.SL_MIN) / (K.SL_MAX - K.SL_MIN)
+    G.sliderKnob.Position = UDim2.new(0, L.PAD + rel * L.TRACK_W, 0, G.sliderTrackY)
+    G.sliderLbl.Text = "Box transparency: " .. S.sliderValue
+    if S.spawnBox then
+        S.spawnBox.Transparency = S.sliderT()
+    end
+end
+
+local function setSliderFromX(screenX)
+    local rel = math.clamp((screenX - G.body.AbsolutePosition.X - L.PAD) / L.TRACK_W, 0, 1)
+    setSliderValue(K.SL_MIN + rel * (K.SL_MAX - K.SL_MIN))
+end
+
+local function getRequestFn()
+    return (syn and syn.request) or (http and http.request) or http_request or request
+end
+
+local function fsRequest(method, url, bodyTable)
+    local reqFn = getRequestFn()
+    if not reqFn then
+        return false, "No request function in this executor"
+    end
+
+    local okReq, res = pcall(reqFn, {
+        Url = url,
+        Method = method,
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = bodyTable and HttpService:JSONEncode(bodyTable) or nil,
+    })
+    if not okReq then return false, tostring(res) end
+    if type(res) ~= "table" then return false, "No response from server" end
+
+    local code = res.StatusCode or 0
+    if res.Success or (code >= 200 and code < 300) then
+        return true, res
+    end
+    return false, "HTTP " .. tostring(code) .. " " .. tostring(res.Body or ""):sub(1, 120)
+end
+
+local function sendBlueprint()
+    if not S.lastBlueprintText then
+        setStatus("❌ Copy a structure first")
+        return
+    end
+
+    local stamp = os.date("%Y-%m-%d_%H-%M-%S")
+    local body = {
+        fields = {
+            data    = { stringValue = S.lastBlueprintText },
+            owner   = { stringValue = S.lastOwner or "Unknown" },
+            created = { stringValue = stamp },
+        },
+    }
+    local url = K.FS_BASE .. "/" .. K.FS_COLLECTION .. "?documentId=" .. stamp
+
+    setStatus("Sending to database...")
+    local ok, res = fsRequest("POST", url, body)
+    if ok then
+        setStatus("✅ Sent · " .. stamp)
+        G.infoLbl.Text = "Saved to database · " .. stamp
+    else
+        setStatus("❌ Send failed · " .. tostring(res))
+    end
+end
+
+local function listBlueprintDocs()
+    local all = {}
+    local pageToken = nil
+
+    repeat
+        local url = K.FS_BASE .. "/" .. K.FS_COLLECTION .. "?pageSize=300"
+        if pageToken then
+            url = url .. "&pageToken=" .. HttpService:UrlEncode(pageToken)
+        end
+
+        local ok, res = fsRequest("GET", url, nil)
+        if not ok then return nil, res end
+
+        local decOk, page = pcall(function()
+            return HttpService:JSONDecode(res.Body)
+        end)
+        if not decOk or type(page) ~= "table" then
+            return nil, "Bad response from database"
+        end
+
+        for _, doc in ipairs(page.documents or {}) do
+            local id = (doc.name or ""):match("([^/]+)$") or ""
+            table.insert(all, { id = id, doc = doc })
+        end
+
+        pageToken = page.nextPageToken
+    until not pageToken
+
+    if #all == 0 then
+        return nil, "No blueprint in database yet"
+    end
+
+    table.sort(all, function(a, b) return a.id < b.id end)
+    return all
+end
+
+local function fetchFromDb(houseNum)
+    local all, err = listBlueprintDocs()
+    if not all then return nil, err end
+
+    local index = houseNum or #all
+    if index < 1 or index > #all then
+        return nil, "Only " .. #all .. " blueprints saved (pick 1-" .. #all .. ")"
+    end
+
+    local entry = all[index]
+    local f = entry.doc.fields
+    if not f or not f.data or not f.data.stringValue then
+        return nil, "Blueprint #" .. index .. " has no data"
+    end
+
+    return {
+        text  = f.data.stringValue,
+        owner = f.owner and f.owner.stringValue or "Unknown",
+        id    = entry.id,
+        index = index,
+        total = #all,
+    }
+end
+
+local function destroyDeletePreviewModel()
+    if S.delPreviewModel then S.delPreviewModel:Destroy() end
+    S.delPreviewModel = nil
+end
+
+local function clearDeletePreview()
+    S.deleteGen += 1
+    destroyDeletePreviewModel()
+    S.delPendingId, S.delPendingNum = nil, nil
+end
+
+local function showDeletePreview(bp, id, num)
+    destroyDeletePreviewModel()
+    local model = mk("Model", { Name = K.DEL_PREVIEW_NAME }, workspace)
+
+    for _, e in ipairs(bp.entries) do
+        local p = Instance.new("Part")
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CanTouch = false
+        p.CastShadow = false
+        p.Size = e.size
+        if e.shape then p.Shape = e.shape end
+        p.Material = Enum.Material.ForceField
+        p.Color = K.DEL_COLOR
+        p.Transparency = 0.5
+        p.CFrame = bp.anchorCF * e.localCF
+        p.Parent = model
+
+        mk("SelectionBox", {
+            Adornee = p,
+            Color3 = K.DEL_COLOR,
+            LineThickness = K.MARK_LINE,
+            SurfaceTransparency = 1,
+            Transparency = 0,
+        }, model)
+    end
+
+    mk("Highlight", {
+        FillColor = K.DEL_COLOR, OutlineColor = K.DEL_COLOR,
+        FillTransparency = 0.6, OutlineTransparency = 0,
+        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+        Adornee = model,
+    }, model)
+
+    S.delPreviewModel = model
+    S.delPendingId = id
+    S.delPendingNum = num
+end
+
+local function previewDelete()
+    local raw = G.delDocBox.Text:match("^%s*(.-)%s*$")
+
+    if raw == S.lastPreviewRaw then return end
+    S.lastPreviewRaw = raw
+
+    if raw == "" then
+        clearDeletePreview()
+        setStatus("Delete box empty · preview cleared")
+        return
+    end
+
+    local num = tonumber(raw)
+    if not num or num ~= math.floor(num) or num < 1 then
+        clearDeletePreview()
+        setStatus("❌ Delete needs a whole number (1 or more)")
+        return
+    end
+
+    clearDeletePreview()
+    local gen = S.deleteGen
+    setStatus("Loading preview #" .. num .. "...")
+
+    task.spawn(function()
+        local docs, err = listBlueprintDocs()
+        if gen ~= S.deleteGen then return end
+        if not docs then
+            setStatus("❌ " .. tostring(err))
+            return
+        end
+        if num > #docs then
+            setStatus(string.format("❌ Only %d blueprints saved (pick 1-%d)", #docs, #docs))
+            return
+        end
+
+        local entry = docs[num]
+        local f = entry.doc.fields
+        if not f or not f.data or not f.data.stringValue then
+            setStatus("❌ Blueprint #" .. num .. " has no data")
+            return
+        end
+
+        local bp, perr = parseBlueprint(f.data.stringValue)
+        if gen ~= S.deleteGen then return end
+        if not bp then
+            setStatus("❌ Can't read blueprint #" .. num .. ": " .. tostring(perr))
+            return
+        end
+
+        showDeletePreview(bp, entry.id, num)
+        G.infoLbl.Text = string.format("DELETE preview #%d · %s", num, bp.owner)
+        setStatus(string.format("🔴 Preview #%d · press DELETE to remove it", num))
+    end)
+end
+
+local function deleteBlueprintById(id)
+    local url = K.FS_BASE .. "/" .. K.FS_COLLECTION .. "/" .. id
+    local ok, res = fsRequest("DELETE", url, nil)
+    if not ok then return false, res end
+    return true
+end
+
+local function loadBlueprintText(text, sourceLabel)
+    local bp, err = parseBlueprint(text)
+    if not bp then
+        setStatus("❌ " .. tostring(err))
+        return
+    end
+
+    destroyMark()
+    resetMarkState()
+    env.StructureClipboard = bp
+
+    G.infoLbl.Text = string.format("%s %s · %d pieces", sourceLabel, bp.owner, #bp.pieces)
+    setStatus("✅ Fetched · press MARK")
+end
+
+-- ══════════════════════════════════════
+--  GRID BUILDER (generates blueprints, no teleporting)
+-- ══════════════════════════════════════
+do
+    local B = G.gridPage
+    local TILE_X, TILE_Z = 18, 11
+    local WALL_HALF_X, WALL_HALF_Z = 9, 5.5
+    local WALL_STEP_Y, ROOF_OFFSET = 11, 6
+    local LIGHT_ITEM = "Ceiling Light"
+    local LIGHT_INSET = 2.1
+    local LIGHT_WALL_INSET = 0
+    local GIZA_FLOOR_ROWS, GIZA_FLOOR_COLS = 14, 12
+    local GIZA_PYRAMID, GIZA_PILLAR, GIZA_PILLAR_H = 10, 4, 11
+    local GIZA_DOOR_WIDTH, GIZA_DOOR_HEIGHT = 6, 2
+    local MAZE_MIN, MAZE_MAX_TRIES, MAZE_TWIST = 4, 200, 0.3
+
+    local FLOOR_ROT = CFrame.Angles(1.5707963705062866, 5.960464477539063e-08, 1.5707963705062866)
+    local LIGHT_ROT = CFrame.Angles(0, 0, 0)
+    local FRONT_LIGHT_ROT = CFrame.new(0, 0, 0, 0, 0, 1, -1, 0, 0, 0, -1, 0)
+    local SIDE_LIGHT_ROT  = CFrame.new(0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 1)
+    local FRONT_BACK_BASE = FLOOR_ROT * CFrame.Angles(0, math.rad(90), 0)
+    local FRONT_ROT = FRONT_BACK_BASE * CFrame.Angles(0, math.rad(180), 0)
+    local BACK_ROT  = FRONT_BACK_BASE
+    local TURN_90   = CFrame.Angles(0, math.rad(90), 0)
+    local RIGHT_ROT = TURN_90 * FRONT_ROT
+    local LEFT_ROT  = TURN_90 * BACK_ROT
+
+    local MAZE_BG = Color3.fromRGB(120, 70, 200)
+    local GIZA_BG = Color3.fromRGB(180, 110, 40)
+    local LIGHT_BTN = Color3.fromRGB(173, 216, 230)
+
+    local mazeRng = Random.new()
+    local mazeHistory = {}
+    local lastLayout = nil
+    local partState = { Floor = true, Walls = true, Roof = true }
+
+    -- ── GUI ──
+    local P, Gp, R, Sm = L.PAD, L.GAP, L.ROW, L.SMALL
+    local y = Gp
+
+    label(B, "GRID BUILDER", 10, C.ACCENT, UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, 14), Enum.TextXAlignment.Left)
+    y = y + 18
+
+    local function tbox(x, yy, w, txt, ph)
+        local t = mk("TextBox", {
+            Text = txt, PlaceholderText = ph or "", Font = Enum.Font.GothamBold, TextSize = 10,
+            BackgroundColor3 = C.SURF2, TextColor3 = C.TXT, BorderSizePixel = 0,
+            ClearTextOnFocus = false, Position = UDim2.new(0, x, 0, yy), Size = UDim2.new(0, w, 0, Sm),
+        }, B)
+        corner(t, 5)
+        return t
+    end
+    local function mlbl(text, x, yy, w)
+        return label(B, text, 10, C.MUTED, UDim2.new(0, x, 0, yy), UDim2.new(0, w, 0, Sm), Enum.TextXAlignment.Left)
+    end
+
+    mlbl("Rows", P, y, 34);      local rowBox    = tbox(46, y, 52, "5")
+    mlbl("Cols", 106, y, 34);    local colBox    = tbox(140, y, 52, "5")
+    y = y + Sm + Gp
+    mlbl("Height", P, y, 44);    local heightBox = tbox(56, y, 36, "1")
+    mlbl("Lift", 106, y, 26);    local liftBox   = tbox(134, y, 94, "-5")
+    y = y + Sm + Gp
+    mlbl("Shift", P, y, 34);     local shiftBox  = tbox(46, y, 90, "0,-11")
+    mlbl("Corner", 140, y, 44);  local cornerBox = tbox(186, y, 42, "0")
+    y = y + Sm + Gp
+    mlbl("Item", P, y, 34);      local itemBox   = tbox(46, y, 182, "Big Wall")
+    y = y + Sm + Gp
+
+    local CARD_W, CARD_H = 66, 50
+    local PARTS = {
+        { key = "Floor", icon = "🟫", accent = Color3.fromRGB(245, 158, 11) },
+        { key = "Walls", icon = "🧱", accent = Color3.fromRGB(99, 102, 241) },
+        { key = "Roof",  icon = "🏠", accent = Color3.fromRGB(34, 197, 94) },
+    }
+    local cardUI = {}
+    local function paintCard(key)
+        local ui, on = cardUI[key], partState[key]
+        TweenService:Create(ui.track, TweenInfo.new(0.2), { BackgroundColor3 = on and ui.accent or C.SURF2 }):Play()
+        TweenService:Create(ui.knob, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+            Position = on and UDim2.new(0, 12, 0, 2) or UDim2.new(0, 2, 0, 2),
+        }):Play()
+        TweenService:Create(ui.card, TweenInfo.new(0.2), { BackgroundColor3 = on and C.SURF2 or C.BG }):Play()
+        TweenService:Create(ui.stroke, TweenInfo.new(0.2), { Color = on and ui.accent or Color3.fromRGB(45, 45, 65) }):Play()
+        ui.title.TextColor3 = on and C.TXT or C.MUTED
+    end
+    for i, info in ipairs(PARTS) do
+        local card = mk("Frame", {
+            Size = UDim2.new(0, CARD_W, 0, CARD_H),
+            Position = UDim2.new(0, P + (i - 1) * (CARD_W + Gp), 0, y),
+            BackgroundColor3 = C.SURF2, BorderSizePixel = 0,
+        }, B)
+        corner(card, 10)
+        local st = stroke(card, Color3.fromRGB(45, 45, 65), 1)
+        local icon = label(card, info.icon, 13, C.TXT, UDim2.new(0, 0, 0, 3), UDim2.new(1, 0, 0, 18), Enum.TextXAlignment.Center)
+        local title = label(card, info.key, 9, C.TXT, UDim2.new(0, 0, 0, 21), UDim2.new(1, 0, 0, 12), Enum.TextXAlignment.Center)
+        local track = mk("Frame", {
+            Size = UDim2.new(0, 22, 0, 12), Position = UDim2.new(0.5, -11, 1, -17),
+            BackgroundColor3 = C.SURF2, BorderSizePixel = 0,
+        }, card)
+        corner(track, 6)
+        local knob = mk("Frame", {
+            Size = UDim2.new(0, 8, 0, 8), Position = UDim2.new(0, 2, 0, 2),
+            BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+        }, track)
+        corner(knob, 4)
+        local hit = mk("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "" }, card)
+        cardUI[info.key] = { card = card, track = track, knob = knob, title = title, stroke = st, accent = info.accent }
+        paintCard(info.key)
+        hit.MouseButton1Click:Connect(function()
+            partState[info.key] = not partState[info.key]
+            paintCard(info.key)
+        end)
+    end
+    y = y + CARD_H + Gp
+
+    local genGridBtn   = button(B, "▦  GRID", C.ACCENT, Color3.fromRGB(230, 235, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 11)
+    y = y + R + Gp
+    local genLightsBtn = button(B, "💡  SPAWN LIGHTS", LIGHT_BTN, C.BG,
+        UDim2.new(0, P, 0, y), UDim2.new(0, L.HALF, 0, R), 11)
+    local matchGrid = false
+    local matchBtn = button(B, "☐ MATCH GRID", C.SURF2, C.MUTED,
+        UDim2.new(0, P + L.HALF + Gp, 0, y), UDim2.new(0, L.HALF, 0, R), 10)
+    matchBtn.MouseButton1Click:Connect(function()
+        matchGrid = not matchGrid
+        matchBtn.Text = matchGrid and "☑ MATCH GRID" or "☐ MATCH GRID"
+        matchBtn.BackgroundColor3 = matchGrid and Color3.fromRGB(25, 70, 45) or C.SURF2
+        matchBtn.TextColor3 = matchGrid and C.TXT or C.MUTED
+    end)
+    y = y + R + Gp
+    local genPyrBtn    = button(B, "🔺  BUILD PYRAMID", C.ACCENT, Color3.fromRGB(230, 235, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 11)
+    y = y + R + Gp
+    local genMazeBtn   = button(B, "🌀  BUILD MAZE", MAZE_BG, Color3.fromRGB(240, 230, 255),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 11)
+    y = y + R + Gp
+    local genGizaBtn   = button(B, "🏛  BUILD GIZA", GIZA_BG, Color3.fromRGB(255, 240, 210),
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, R), 11)
+    y = y + R + Gp
+
+    label(B, "Generate → SET → MARK → PLAY", 9, C.MUTED,
+        UDim2.new(0, P, 0, y), UDim2.new(1, -P * 2, 0, 14), Enum.TextXAlignment.Center)
+    y = y + 18
+
+    G.gridPage.CanvasSize = UDim2.new(0, 0, 0, y + 8)
+
+    -- ── Helpers ──
+    local function readItem()
+        local n = string.gsub(itemBox.Text, "^%s*(.-)%s*$", "%1")
+        if n == "" then return "Big Wall" end
+        return n
+    end
+
+    local function readCtx()
+        local sx, sz = tostring(shiftBox.Text):match("(%-?[%d%.]+)%s*,%s*(%-?[%d%.]+)")
+        return {
+            rows   = math.max(1, math.floor(tonumber(rowBox.Text) or 5)),
+            cols   = math.max(1, math.floor(tonumber(colBox.Text) or 5)),
+            height = math.max(0, math.floor(tonumber(heightBox.Text) or 1)),
+            lift   = tonumber(liftBox.Text) or -5,
+            shiftX = tonumber(sx) or 0,
+            shiftZ = tonumber(sz) or 0,
+            inset  = tonumber(cornerBox.Text) or 0,
+            item   = readItem(),
+            floor  = partState.Floor,
+            walls  = partState.Walls,
+            roof   = partState.Roof,
+        }
+    end
+
+    local function gridOrigin()
+        local t = readTarget()
+        if t then return t end
+        local root = getRoot()
+        return root and root.Position or nil
+    end
+
+    local function gridGeom(c, origin)
+        return { startX = origin.X, baseY = origin.Y, baseZ = origin.Z, rows = c.rows, cols = c.cols }
+    end
+
+    local function roofY(g, h, c)
+        return g.baseY + WALL_STEP_Y * h + c.lift + ROOF_OFFSET
+    end
+
+    local function newBuild(origin)
+        return { origin = origin, pieces = {}, entries = {}, anchor = CFrame.new(origin) }
+    end
+
+    local function addPiece(b, item, cf, w, h, d)
+        local lcf = b.anchor:ToObjectSpace(cf)
+        local s = cf.Rotation:VectorToObjectSpace(Vector3.new(w, h, d))
+        local idx = #b.pieces + 1
+        b.pieces[idx] = { item = item, cf = cf, craftable = true }
+        b.entries[idx] = {
+            localCF = lcf,
+            size = Vector3.new(math.abs(s.X), math.abs(s.Y), math.abs(s.Z)),
+            piece = idx,
+        }
+    end
+
+    local function addTiles(b, c, g, y)
+        for row = 0, g.rows - 1 do
+            local x = g.startX + TILE_X * row
+            for i = 1, g.cols do
+                addPiece(b, c.item, CFrame.new(x, y, g.baseZ - TILE_Z * i) * FLOOR_ROT, TILE_X, 2, TILE_Z)
+            end
+        end
+    end
+
+    local function addLightTiles(b, g, y)
+        for row = 0, g.rows - 1 do
+            local x = g.startX + TILE_X * row
+            for i = 1, g.cols do
+                local px, pz = x, g.baseZ - TILE_Z * i
+                if row == 0 then px += LIGHT_INSET end
+                if row == g.rows - 1 then px -= LIGHT_INSET end
+                if i == 1 then pz -= LIGHT_INSET end
+                if i == g.cols then pz += LIGHT_INSET end
+                addPiece(b, LIGHT_ITEM, CFrame.new(px, y, pz) * LIGHT_ROT, 2, 2, 2)
+            end
+        end
+    end
+
+    local function wallPiece(b, c, pos, rot, isSide, out, light)
+        if light then
+            local p = pos - out * LIGHT_WALL_INSET
+            addPiece(b, LIGHT_ITEM, CFrame.new(p) * (isSide and SIDE_LIGHT_ROT or FRONT_LIGHT_ROT), 2, 2, 2)
+        else
+            local w, d = 18, 2
+            if isSide then w, d = 2, 18 end
+            addPiece(b, c.item, CFrame.new(pos) * rot, w, 11, d)
+        end
+    end
+
+    local function sideWallZ(k, count, length, zMid, nudge)
+        if count == 1 then return zMid end
+        local first = -length / 2 + WALL_HALF_X
+        local last = length / 2 - WALL_HALF_X
+        local z = zMid + first + (last - first) * (k / (count - 1))
+        if k == 0 then
+            z += nudge
+        elseif k == count - 1 then
+            z -= nudge
+        end
+        return z
+    end
+
+    local function addWalls(b, c, g, height, opts)
+        opts = opts or {}
+        local light = opts.light
+        local minX = g.startX
+        local maxX = g.startX + TILE_X * (g.rows - 1)
+        local maxZ = g.baseZ
+        local minZ = g.baseZ - TILE_Z * (g.cols - 1)
+        local sideLength = g.cols * TILE_Z
+        local sideCount = math.max(1, math.ceil(sideLength / TILE_X))
+        local zMid = (maxZ + minZ) / 2
+
+        for level = 0, height - 1 do
+            local y = g.baseY + WALL_STEP_Y * (level + 1) + c.lift
+            for r = 0, g.rows - 1 do
+                local x = g.startX + TILE_X * r + c.shiftX
+                if not (opts.skipFront and opts.skipFront(r, level)) then
+                    wallPiece(b, c, Vector3.new(x, y, maxZ + WALL_HALF_Z + c.shiftZ), FRONT_ROT, false, Vector3.new(0, 0, 1), light)
+                end
+                if not (opts.skipBack and opts.skipBack(r, level)) then
+                    wallPiece(b, c, Vector3.new(x, y, minZ - WALL_HALF_Z + c.shiftZ), BACK_ROT, false, Vector3.new(0, 0, -1), light)
+                end
+            end
+            for k = 0, sideCount - 1 do
+                local z = sideWallZ(k, sideCount, sideLength, zMid, c.inset) + c.shiftZ
+                wallPiece(b, c, Vector3.new(maxX + WALL_HALF_X + c.shiftX, y, z), RIGHT_ROT, true, Vector3.new(1, 0, 0), light)
+                wallPiece(b, c, Vector3.new(minX - WALL_HALF_X + c.shiftX, y, z), LEFT_ROT, true, Vector3.new(-1, 0, 0), light)
+            end
+        end
+    end
+
+    local function towerTiers(g, h, c)
+        local tiers = {}
+        local count = math.min(g.rows, g.cols) - 1
+        local Y = g.baseY
+        for t = 0, count - 1 do
+            local tg = {
+                startX = g.startX + (TILE_X / 2) * t,
+                baseY  = Y,
+                baseZ  = g.baseZ - (TILE_Z / 2) * t,
+                rows   = g.rows - t,
+                cols   = g.cols - t,
+            }
+            table.insert(tiers, tg)
+            Y = roofY(tg, h, c)
+        end
+        return tiers
+    end
+
+    local function buildPyramid(b, c, g, h)
+        local tiers = towerTiers(g, h, c)
+        for i, tg in ipairs(tiers) do
+            if i == 1 and c.floor then addTiles(b, c, tg, tg.baseY) end
+            if c.walls then addWalls(b, c, tg, h) end
+            if c.roof then addTiles(b, c, tg, roofY(tg, h, c)) end
+        end
+        return tiers
+    end
+
+    local function buildGiza(b, c, g, h)
+        local floorG = { startX = g.startX, baseY = g.baseY, baseZ = g.baseZ, rows = GIZA_FLOOR_ROWS, cols = GIZA_FLOOR_COLS }
+        if c.floor then addTiles(b, c, floorG, floorG.baseY) end
+
+        local pyrOff = math.floor((GIZA_FLOOR_ROWS - GIZA_PYRAMID) / 2)
+        local pyrG = {
+            startX = g.startX + TILE_X * pyrOff, baseY = g.baseY, baseZ = g.baseZ,
+            rows = GIZA_PYRAMID, cols = GIZA_PYRAMID,
+        }
+
+        local doorStart = math.floor((GIZA_PYRAMID - GIZA_DOOR_WIDTH) / 2)
+        local doorOpts = {
+            skipBack = function(r, level)
+                return level < GIZA_DOOR_HEIGHT and r >= doorStart and r < doorStart + GIZA_DOOR_WIDTH
+            end,
+        }
+
+        local tiers = towerTiers(pyrG, h, c)
+        for i, tg in ipairs(tiers) do
+            if c.walls then addWalls(b, c, tg, h, (i == 1) and doorOpts or nil) end
+            if c.roof then addTiles(b, c, tg, roofY(tg, h, c)) end
+        end
+
+        local leftG = { startX = g.startX, baseY = g.baseY, baseZ = g.baseZ, rows = GIZA_PILLAR, cols = GIZA_PILLAR }
+        local rightG = {
+            startX = g.startX + TILE_X * (GIZA_FLOOR_ROWS - GIZA_PILLAR), baseY = g.baseY, baseZ = g.baseZ,
+            rows = GIZA_PILLAR, cols = GIZA_PILLAR,
+        }
+        for _, pg in ipairs({ leftG, rightG }) do
+            if c.walls then addWalls(b, c, pg, GIZA_PILLAR_H) end
+            if c.roof then addTiles(b, c, pg, roofY(pg, GIZA_PILLAR_H, c)) end
+        end
+
+        return { floor = floorG, tiers = tiers, pillars = { leftG, rightG } }
+    end
+
+    local function generateMaze(R2, C2)
+        local A, Bw, vis = {}, {}, {}
+        for r = 1, R2 do
+            A[r], Bw[r], vis[r] = {}, {}, {}
+            for col = 1, C2 do
+                A[r][col] = true
+                Bw[r][col] = true
+                vis[r][col] = false
+            end
+        end
+
+        local dirs = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+        local stack = { { 1, 1 } }
+        vis[1][1] = true
+
+        while #stack > 0 do
+            local idx
+            if mazeRng:NextNumber() < MAZE_TWIST then
+                idx = #stack
+            else
+                idx = mazeRng:NextInteger(1, #stack)
+            end
+
+            local cur = stack[idx]
+            local r, col = cur[1], cur[2]
+
+            local options = {}
+            for _, d in ipairs(dirs) do
+                local nr, nc = r + d[1], col + d[2]
+                if nr >= 1 and nr <= R2 and nc >= 1 and nc <= C2 and not vis[nr][nc] then
+                    table.insert(options, { nr, nc, d })
+                end
+            end
+
+            if #options == 0 then
+                table.remove(stack, idx)
+            else
+                local pick = options[mazeRng:NextInteger(1, #options)]
+                local nr, nc, d = pick[1], pick[2], pick[3]
+
+                if d[1] == 1 then
+                    A[r][col] = false
+                elseif d[1] == -1 then
+                    A[nr][nc] = false
+                elseif d[2] == 1 then
+                    Bw[r][col] = false
+                else
+                    Bw[nr][nc] = false
+                end
+
+                vis[nr][nc] = true
+                table.insert(stack, { nr, nc })
+            end
+        end
+
+        return { A = A, B = Bw }
+    end
+
+    local function mazeSignature(maze, R2, C2)
+        local parts = {}
+        for r = 1, R2 do
+            for col = 1, C2 do
+                parts[#parts + 1] = maze.A[r][col] and "1" or "0"
+                parts[#parts + 1] = maze.B[r][col] and "1" or "0"
+            end
+        end
+        return table.concat(parts)
+    end
+
+    local function generateUniqueMaze(R2, C2)
+        local key = R2 .. "x" .. C2
+        mazeHistory[key] = mazeHistory[key] or {}
+        local seen = mazeHistory[key]
+
+        local maze, sig
+        for _ = 1, MAZE_MAX_TRIES do
+            maze = generateMaze(R2, C2)
+            sig = mazeSignature(maze, R2, C2)
+            if not seen[sig] then break end
+        end
+
+        seen[sig] = true
+        return maze
+    end
+
+    local function addMaze(b, c, g, height, maze)
+        local R2, C2 = g.rows, g.cols
+        local zFront = g.baseZ + WALL_HALF_Z + c.shiftZ
+
+        local function xCenter(r) return g.startX + TILE_X * (r - 1) + c.shiftX end
+        local function zCenter(col) return zFront - WALL_HALF_Z - TILE_Z * (col - 1) end
+        local function xBound(r) return xCenter(r) + TILE_X / 2 end
+        local function zBound(col) return zFront - TILE_Z * col end
+
+        local zMinCenter = zFront - TILE_Z * C2 + TILE_X / 2
+        local zMaxCenter = zFront - TILE_X / 2
+
+        local spots = {}
+        for r = 1, R2 - 1 do
+            for col = 1, C2 do
+                if maze.A[r][col] then
+                    table.insert(spots, { x = xBound(r), z = math.clamp(zCenter(col), zMinCenter, zMaxCenter), isSide = true })
+                end
+            end
+        end
+        for r = 1, R2 do
+            for col = 1, C2 - 1 do
+                if maze.B[r][col] then
+                    table.insert(spots, { x = xCenter(r), z = zBound(col), isSide = false })
+                end
+            end
+        end
+
+        for level = 0, height - 1 do
+            local y = g.baseY + WALL_STEP_Y * (level + 1) + c.lift
+            for _, s in ipairs(spots) do
+                local pos = Vector3.new(s.x, y, s.z)
+                wallPiece(b, c, pos, s.isSide and RIGHT_ROT or FRONT_ROT, s.isSide, nil, false)
+            end
+        end
+    end
+
+    local function addLights(b, c, lay)
+        local h = lay.height
+        if c.floor and lay.floor then
+            addLightTiles(b, lay.floor, lay.floor.baseY)
+        end
+        if c.walls and h > 0 then
+            for _, tg in ipairs(lay.tiers) do addWalls(b, c, tg, h, { light = true }) end
+            for _, pg in ipairs(lay.pillars or {}) do addWalls(b, c, pg, GIZA_PILLAR_H, { light = true }) end
+        end
+        if c.roof and h > 0 then
+            for _, tg in ipairs(lay.tiers) do addLightTiles(b, tg, roofY(tg, h, c)) end
+        end
+    end
+
+    local function shiftLayout(lay, d)
+        local function sh(g)
+            return { startX = g.startX + d.X, baseY = g.baseY + d.Y, baseZ = g.baseZ + d.Z, rows = g.rows, cols = g.cols }
+        end
+        local out = { height = lay.height, floor = lay.floor and sh(lay.floor), tiers = {}, pillars = {} }
+        for _, t in ipairs(lay.tiers) do table.insert(out.tiers, sh(t)) end
+        for _, p in ipairs(lay.pillars or {}) do table.insert(out.pillars, sh(p)) end
+        return out
+    end
+
+    local function lightsLayout(c, origin)
+        local lay = lastLayout
+        if lay and not lay.maze and lay.srcRows == c.rows and lay.srcCols == c.cols and lay.srcHeight == c.height then
+            return shiftLayout(lay, origin - lay.origin)
+        end
+        local g = gridGeom(c, origin)
+        return { floor = g, tiers = { g }, pillars = {}, height = c.height }
+    end
+
+    local function saveLayout(c, origin, floor, tiers, pillars)
+        lastLayout = {
+            origin = origin, srcRows = c.rows, srcCols = c.cols, srcHeight = c.height,
+            height = c.height, floor = floor, tiers = tiers, pillars = pillars or {},
+            ctx = c,
+        }
+    end
+
+    local function loadGenerated(b, name)
+        if #b.pieces == 0 then
+            setStatus("❌ Nothing to build with these settings")
+            return false
+        end
+
+        destroyMark()
+        resetMarkState()
+        clearHighlight()
+        S.selected = nil
+        S.hlOn = false
+        G.hlBtn.Text = "HIGHLIGHT: OFF"
+        G.hlBtn.BackgroundColor3 = C.SURF2
+
+        if name ~= "Lights" then S.gridPlayBase = nil end
+        env.StructureClipboard = {
+            owner    = name,
+            pieces   = b.pieces,
+            entries  = b.entries,
+            anchorCF = CFrame.new(b.origin),
+            generated = true,
+        }
+
+        G.infoLbl.Text = string.format("%s · %d pieces", name, #b.pieces)
+        setStatus(string.format("✅ %s ready · press SET then MARK", name))
+        return true
+    end
+
+    local function checkParts(c)
+        if not (c.floor or c.walls or c.roof) then
+            setStatus("❌ Check Floor, Walls or Roof")
+            return false
+        end
+        return true
+    end
+
+    local function guardRun()
+        if S.run then
+            setStatus("❌ Stop playback first")
+            return false
+        end
+        return true
+    end
+
+    genGridBtn.MouseButton1Click:Connect(function()
+        if not guardRun() then return end
+        local c = readCtx()
+        if not checkParts(c) then return end
+        local origin = gridOrigin()
+        if not origin then setStatus("❌ No character") return end
+
+        local g = gridGeom(c, origin)
+        local b = newBuild(origin)
+        if c.floor then addTiles(b, c, g, g.baseY) end
+        if c.height > 0 then
+            if c.walls then addWalls(b, c, g, c.height) end
+            if c.roof then addTiles(b, c, g, roofY(g, c.height, c)) end
+        end
+        saveLayout(c, origin, g, { g }, {})
+        loadGenerated(b, "Grid")
+    end)
+
+    genLightsBtn.MouseButton1Click:Connect(function()
+        if not guardRun() then return end
+
+        if matchGrid then
+            if not lastLayout then
+                setStatus("❌ Build a GRID first")
+                return
+            end
+            local c = {}
+            for k, v in pairs(lastLayout.ctx) do c[k] = v end
+            if lastLayout.maze then c.walls = false end
+            local b = newBuild(lastLayout.origin)
+            addLights(b, c, lastLayout)
+            local T = S.gridPlayBase
+            if T then
+                local anchor = b.anchor
+                for _, p in ipairs(b.pieces) do
+                    p.cf = T * anchor:ToObjectSpace(p.cf)
+                end
+                for _, e in ipairs(b.entries) do
+                    e.localCF = anchor:ToObjectSpace(T * e.localCF)
+                end
+            end
+            loadGenerated(b, "Lights")
+            return
+        end
+
+        local c = readCtx()
+        if not checkParts(c) then return end
+        local origin = gridOrigin()
+        if not origin then setStatus("❌ No character") return end
+
+        local b = newBuild(origin)
+        addLights(b, c, lightsLayout(c, origin))
+        loadGenerated(b, "Lights")
+    end)
+
+    genPyrBtn.MouseButton1Click:Connect(function()
+        if not guardRun() then return end
+        local c = readCtx()
+        if not checkParts(c) then return end
+        if c.height <= 0 then setStatus("❌ Height must be 1 or more") return end
+        local origin = gridOrigin()
+        if not origin then setStatus("❌ No character") return end
+
+        local g = gridGeom(c, origin)
+        local b = newBuild(origin)
+        local tiers = buildPyramid(b, c, g, c.height)
+        saveLayout(c, origin, tiers[1], tiers, {})
+        loadGenerated(b, "Pyramid")
+    end)
+
+    genMazeBtn.MouseButton1Click:Connect(function()
+        if not guardRun() then return end
+        local c = readCtx()
+        if c.rows < MAZE_MIN or c.cols < MAZE_MIN then
+            setStatus("❌ Maze needs at least " .. MAZE_MIN .. "x" .. MAZE_MIN)
+            return
+        end
+        if not c.walls then setStatus("❌ Check Walls for the maze") return end
+        if c.height <= 0 then setStatus("❌ Height must be 1 or more") return end
+        local origin = gridOrigin()
+        if not origin then setStatus("❌ No character") return end
+
+        local g = gridGeom(c, origin)
+        local maze = generateUniqueMaze(c.rows, c.cols)
+        local b = newBuild(origin)
+        if c.floor then addTiles(b, c, g, g.baseY) end
+        addWalls(b, c, g, c.height, { skipFront = function(r) return r == 0 end })
+        addMaze(b, c, g, c.height, maze)
+        if c.roof then addTiles(b, c, g, roofY(g, c.height, c)) end
+        saveLayout(c, origin, g, { g }, {})
+        lastLayout.maze = true
+        loadGenerated(b, "Maze")
+    end)
+
+    genGizaBtn.MouseButton1Click:Connect(function()
+        if not guardRun() then return end
+        local c = readCtx()
+        if not checkParts(c) then return end
+        if c.height <= 0 then setStatus("❌ Height must be 1 or more") return end
+        local origin = gridOrigin()
+        if not origin then setStatus("❌ No character") return end
+
+        local g = gridGeom(c, origin)
+        local b = newBuild(origin)
+        local giza = buildGiza(b, c, g, c.height)
+        saveLayout(c, origin, giza.floor, giza.tiers, giza.pillars)
+        loadGenerated(b, "Giza")
+    end)
+end
+
+-- ══════════════════════════════════════
+--  BUTTON HANDLERS
+-- ══════════════════════════════════════
+G.setBtn.MouseButton1Click:Connect(function()
+    local root = getRoot()
+    if not root then
+        setStatus("❌ No character")
+        return
+    end
+    local p = root.Position
+    G.targetBox.Text = string.format("X: %.1f Y: %.1f Z: %.1f", p.X, p.Y, p.Z)
+    setStatus("✓ Target set to your position")
+end)
+
+G.singleBtn.MouseButton1Click:Connect(function()
+    if S.multiMode == false then return end
+    setMode(false)
+end)
+
+G.multiBtn.MouseButton1Click:Connect(function()
+    if S.multiMode == true then return end
+    setMode(true)
+end)
+
+G.spawnBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+    if S.spawnOn then
+        destroySpawn()
+    else
+        createSpawn()
+    end
+end)
+
+G.hlBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+    S.hlOn = not S.hlOn
+    G.hlBtn.Text = S.hlOn and "HIGHLIGHT: ON" or "HIGHLIGHT: OFF"
+    G.hlBtn.BackgroundColor3 = S.hlOn and Color3.fromRGB(25, 70, 45) or C.SURF2
+
+    if not S.hlOn then
+        clearHighlight()
+        if S.spawnOn then S.selected = nil end
+        setStatus("Highlight off")
+        return
+    end
+
+    if S.spawnOn then
+        applySpawnHighlight()
+    else
+        setStatus("Click or tap a structure")
+    end
+end)
+
+S.inputConn = UIS.InputBegan:Connect(function(input, gp)
+    if not S.hlOn or S.spawnOn then return end
+
+    local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
+    local isTouch = input.UserInputType == Enum.UserInputType.Touch
+    if not isMouse and not isTouch then return end
+    if gp and isMouse then return end
+    if S.run then return end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = { player.Character }
+    for _, h in ipairs(S.highlights) do table.insert(ignore, h) end
+    if S.markModel then table.insert(ignore, S.markModel) end
+    if S.piecePreviewModel then table.insert(ignore, S.piecePreviewModel) end
+    params.FilterDescendantsInstances = ignore
+
+    local ray = cam:ViewportPointToRay(input.Position.X, input.Position.Y)
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+    local target = hit and hit.Instance
+
+    if not target or not target:IsA("BasePart") then
+        setStatus("Nothing under tap")
+        return
+    end
+
+    local owner = getOwner(target)
+    if not owner then
+        clearHighlight()
+        S.selected = nil
+        G.infoLbl.Text = "Owner not found"
+        setStatus("Nothing copyable there")
+        return
+    end
+
+    if not craftLoaded then
+        setStatus("❌ Craft list not loaded")
+        return
+    end
+
+    S.selectGen += 1
+    local selGen = S.selectGen
+    setStatus("Selecting structure...")
+    local floodParts = floodStructure(target, owner, S.multiMode)
+    if S.selectGen ~= selGen then return end -- Stop or a newer tap took over
+    local parts = applyTypeFilter(filterCraftableParts(floodParts))
+    if #parts == 0 then
+        clearHighlight()
+        S.selected = nil
+        setStatus(noMatchMsg("Nothing craftable there"))
+        return
+    end
+
+    local ownerLabel = owner
+    if S.multiMode then
+        local list = ownersOf(parts)
+        if list ~= "" then ownerLabel = list end
+    end
+
+    if not commitSelection(parts, ownerLabel) then return end
+    setStatus(S.multiMode and "Structure highlighted (multi)" or "Structure highlighted")
+end)
+
+G.copyBtn.MouseButton1Click:Connect(function()
+    if not S.selected then
+        setStatus("Select a structure first")
+        return
+    end
+    if S.run then return end
+
+    destroyMark()
+    resetMarkState()
+
+    env.StructureClipboard = {
+        owner = S.selected.owner,
+        pieces = S.selected.pieces,
+        entries = S.selected.entries,
+        anchorCF = S.selected.anchorCF,
+    }
+
+    local lines = {
+        "PLAYER: " .. S.selected.owner,
+        "ANCHOR: " .. cfStr(S.selected.anchorCF),
+        "PIECES:",
+    }
+    for i, p in ipairs(S.selected.pieces) do
+        table.insert(lines, string.format("%d. %s | %s", i, p.item, cfStr(p.cf)))
+    end
+    table.insert(lines, "PARTS:")
+    for _, e in ipairs(S.selected.entries) do
+        local sz = string.format("%s,%s,%s", num(e.size.X), num(e.size.Y), num(e.size.Z))
+        local shapeName = e.shape and e.shape.Name or "none"
+        table.insert(lines, string.format("P | %s | %s | %s | %d",
+            sz, shapeName, cfStr(e.localCF), e.piece or 1))
+    end
+
+    S.lastBlueprintText = table.concat(lines, "\n")
+    S.lastOwner = S.selected.owner
+
+    pcall(function() setclipboard(S.lastBlueprintText) end)
+
+    S.hlOn = false
+    G.hlBtn.Text = "HIGHLIGHT: OFF"
+    G.hlBtn.BackgroundColor3 = C.SURF2
+    clearHighlight()
+
+    G.infoLbl.Text = string.format("Copied %s · %d pieces", S.selected.owner, #S.selected.pieces)
+    setStatus("✅ Copied · press SEND TO DB or paste into your pastebin")
+end)
+
+G.fetchBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+
+    setStatus("Fetching from pastebin...")
+    local okFetch, text = pcall(function()
+        return game:HttpGet(K.FETCH_URL)
+    end)
+    if not okFetch or type(text) ~= "string" or text == "" then
+        setStatus("❌ Fetch failed · check the pastebin link")
+        return
+    end
+
+    loadBlueprintText(text, "Fetched")
+end)
+
+G.fetchFsBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+
+    local raw = G.houseBox.Text:match("^%s*(.-)%s*$")
+    local houseNum = nil
+    if raw ~= "" then
+        houseNum = tonumber(raw)
+        if not houseNum or houseNum ~= math.floor(houseNum) then
+            setStatus("❌ House must be a whole number")
+            return
+        end
+    end
+
+    setStatus("Fetching from database...")
+    task.spawn(function()
+        local bp, err = fetchFromDb(houseNum)
+        if not bp then
+            setStatus("❌ " .. tostring(err))
+            return
+        end
+        loadBlueprintText(bp.text, string.format("DB #%d/%d", bp.index, bp.total))
+    end)
+end)
+
+G.sendBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+    task.spawn(sendBlueprint)
+end)
+
+G.delDocBox.FocusLost:Connect(function()
+    task.spawn(previewDelete)
+end)
+
+G.delDocBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+    if not S.delPendingId then
+        setStatus("❌ Type a number in Delete first to preview it")
+        return
+    end
+
+    local id, num_ = S.delPendingId, S.delPendingNum
+    setStatus("Deleting #" .. num_ .. "...")
+    task.spawn(function()
+        local ok, res = deleteBlueprintById(id)
+        if not ok then
+            setStatus("❌ " .. tostring(res))
+            return
+        end
+        clearDeletePreview()
+        S.lastPreviewRaw = nil
+        G.delDocBox.Text = ""
+        setStatus(string.format("🗑 Deleted #%d · %s", num_, id))
+    end)
+end)
+
+G.markBtn.MouseButton1Click:Connect(doMark)
+G.clearBtn.MouseButton1Click:Connect(clearMark)
+
+G.removeMarkBtn.MouseButton1Click:Connect(function()
+    if not S.markModel then
+        setStatus("❌ Press MARK first")
+        return
+    end
+    S.markHidden = not S.markHidden
+    applyMarkVisibility()
+    G.removeMarkBtn.Text = S.markHidden and "REMOVE MARK: ON" or "REMOVE MARK: OFF"
+    G.removeMarkBtn.BackgroundColor3 = S.markHidden and Color3.fromRGB(25, 70, 45) or C.SURF2
+    setStatus(S.markHidden and "Mark hidden (still active)" or "Mark visible")
+end)
+
+G.widthBox.FocusLost:Connect(applySpawnSize)
+G.heightBox.FocusLost:Connect(applySpawnSize)
+G.lengthBox.FocusLost:Connect(applySpawnSize)
+
+for i, s in ipairs(G.rotSpecs) do
+    G.rotBtns[i].MouseButton1Click:Connect(function()
+        ctrlRotate(s.deg)
+    end)
+end
+
+for _, row in ipairs(G.tiltRows) do
+    for i, s in ipairs(G.tiltSpecs) do
+        row.btns[i].MouseButton1Click:Connect(function()
+            ctrlTilt(row.key, s.deg)
+        end)
+    end
+end
+
+holdRepeat(G.upBtn,   function() ctrlLift(K.LIFT_STEP) end)
+holdRepeat(G.downBtn, function() ctrlLift(-K.LIFT_STEP) end)
+
+holdRepeat(G.leftBtn,  function() ctrlMove(-K.MOVE_STEP, 0, "Left") end)
+holdRepeat(G.rightBtn, function() ctrlMove(K.MOVE_STEP, 0, "Right") end)
+holdRepeat(G.fwdBtn,   function() ctrlMove(0, -K.MOVE_STEP, "Forward") end)
+holdRepeat(G.backBtn,  function() ctrlMove(0, K.MOVE_STEP, "Backward") end)
+
+G.playBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+    startPlayback()
+end)
+
+G.pauseBtn.MouseButton1Click:Connect(function()
+    if not S.run then return end
+    S.run.paused = not S.run.paused
+    G.pauseBtn.Text = S.run.paused and "▶ Resume" or "⏸ Pause"
+    setStatus(S.run.paused and "Paused" or "Running...")
+end)
+
+G.craftBtn.MouseButton1Click:Connect(doCraft)
+G.dropBtn.MouseButton1Click:Connect(doDrop)
+
+G.autoBtn.MouseButton1Click:Connect(function()
+    if S.run and next(S.holdCraft) then
+        setStatus("🔒 AUTO is locked while holding ;")
+        return
+    end
+    S.autoOn = not S.autoOn
+    G.autoBtn.Text = S.autoOn and "AUTO: ON" or "AUTO: OFF"
+    G.autoBtn.BackgroundColor3 = S.autoOn and Color3.fromRGB(25, 70, 45) or C.SURF2
+    setStatus(S.autoOn and "AUTO on · drops after each CRAFT" or "AUTO off · press DROP manually")
+
+    if S.autoOn and S.run and S.run.stepCrafted and not S.run.dropping then
+        runDropLoop(S.run)
+    end
+end)
+
+G.autoBuildBtn.MouseButton1Click:Connect(function()
+    if S.autoBuildOn then
+        local r = S.run
+        local msg = r and string.format("⏹ Auto build stopped · dropped %d/%d", r.dropped, #r.list)
+            or "Auto build stopped"
+        autoBuildHalt(msg)
+        return
+    end
+    startPlayback(true)
+end)
+
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == K.KEY_CRAFT then
+        doCraft()
+    elseif input.KeyCode == K.KEY_DROP then
+        doDrop()
+    elseif input.KeyCode == K.KEY_HOLD_CRAFT then
+        setHoldCraft("key", true)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.KeyCode == K.KEY_HOLD_CRAFT then
+        setHoldCraft("key", false)
+    end
+end)
+
+G.stopBtn.MouseButton1Click:Connect(doStop)
+
+G.deleteGhostBtn.MouseButton1Click:Connect(function()
+    if S.run then return end
+
+    local keyword = player.Name
+    local targets = {}
+    local scanStart = os.clock()
+    local sliceStart = os.clock()
+
+    local function failsafe()
+        if os.clock() - sliceStart > K.GHOST_SLICE then
+            task.wait(0.01)
+            sliceStart = os.clock()
+        end
+        return os.clock() - scanStart > K.GHOST_MAX
+    end
+
+    setStatus("Scanning for '" .. keyword .. "'...")
+
+    local stack = workspace:GetChildren()
+    local idx = 1
+    local timedOut = false
+
+    while idx <= #stack do
+        local obj = stack[idx]
+        idx += 1
+
+        if failsafe() then
+            timedOut = true
+            break
+        end
+
+        if string.find(obj.Name, keyword, 1, true) and not isFinishBlockName(obj.Name) then
+            local part = obj:FindFirstChild("Part") or obj:FindFirstChild("Union")
+                or obj:FindFirstChild("Light") or obj:FindFirstChild("Bar")
+            if not part then
+                for _, child in ipairs(obj:GetDescendants()) do
+                    if failsafe() then timedOut = true; break end
+                    if child:IsA("BasePart") then part = child; break end
+                end
+            end
+            if timedOut then break end
+            if part and math.floor(part.Transparency * 100 + 0.5) / 100 == 0.65 then
+                table.insert(targets, obj)
+            end
+        end
+
+        for _, child in ipairs(obj:GetChildren()) do
+            stack[#stack + 1] = child
+        end
+    end
+
+    if timedOut then
+        setStatus("⚠️ Scan timed out after " .. K.GHOST_MAX .. "s · found " .. #targets .. " ghosts so far")
+        return
+    end
+
+    setStatus("Found " .. #targets .. " ghosts. Removing...")
+
+    local removed = 0
+    sliceStart = os.clock()
+    scanStart = os.clock()
+    for _, obj in ipairs(targets) do
+        if failsafe() then
+            timedOut = true
+            break
+        end
+        if obj.Parent then
+            obj:Destroy()
+            removed += 1
+        end
+    end
+
+    if timedOut then
+        setStatus("⚠️ Removal timed out · removed " .. removed .. " of " .. #targets .. " ghosts")
+    else
+        setStatus("Removed " .. removed .. " ghost parts")
+    end
+end)
+
+G.deleteAllBtn.MouseButton1Click:Connect(function()
+    if not craftLoaded then
+        setStatus("❌ Craft list not loaded")
+        return
+    end
+    local interactFolder = workspace:FindFirstChild("Interact")
+    if not interactFolder then
+        setStatus("❌ Interact folder not found")
+        return
+    end
+    local keyword = player.Name
+    local toolActionRemote = RS:WaitForChild("Remotes"):WaitForChild("ToolAction")
+    local targets = {}
+    for _, item in ipairs(interactFolder:GetChildren()) do
+        if string.find(item.Name, keyword, 1, true) and isCraftName(item.Name) then
+            local targetPart = item:FindFirstChild("Part") or item:FindFirstChild("Light") or item:FindFirstChild("Bar")
+            if not targetPart then
+                for _, child in ipairs(item:GetDescendants()) do
+                    if child:IsA("BasePart") then targetPart = child; break end
+                end
+            end
+            if targetPart then table.insert(targets, targetPart) end
+        end
+    end
+    setStatus("Found " .. #targets .. " owned items. Wiping...")
+    for i, targetPart in ipairs(targets) do
+        toolActionRemote:FireServer(targetPart)
+        if i % 4 == 0 then task.wait() end
+    end
+    setStatus("Wiped " .. #targets .. " items")
+end)
+
+-- ══════════════════════════════════════
+--  KEY TOGGLE (hide/show GUI with P)
+-- ══════════════════════════════════════
+G.visConn = UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.P then
+        G.gui.Enabled = not G.gui.Enabled
+    end
+end)
+
+-- ══════════════════════════════════════
+--  MINIMIZE / CLOSE
+-- ══════════════════════════════════════
+local minimized = false
+G.minimizeBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    G.body.Visible = not minimized
+    G.frame.Size = UDim2.new(0, L.W, 0, minimized and L.HEADER_H or L.HEADER_H + L.BODY_H)
+    G.minimizeBtn.Text = minimized and "+" or "–"
+end)
+
+G.closeBtn.MouseButton1Click:Connect(function()
+    if S.run then S.run = nil end
+    S.autoBuildOn = false
+    S.autoBuildGen += 1
+    S.autoCraftOn = false
+    S.holdCraft = {}
+    stopGhostLoop()
+    destroySpawn()
+    clearDeletePreview()
+    clearPiecePreview()
+    if S.inputConn then S.inputConn:Disconnect(); S.inputConn = nil end
+    if G.visConn then G.visConn:Disconnect(); G.visConn = nil end
+    clearHighlight()
+    destroyMark()
+    G.gui:Destroy()
+end)
+
+-- ══════════════════════════════════════
+--  INIT
+-- ══════════════════════════════════════
+G.sliderHit.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        S.sliderDragging = true
+        setSliderFromX(input.Position.X)
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if S.sliderDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        setSliderFromX(input.Position.X)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        S.sliderDragging = false
+    end
+end)
+
+setSliderValue(K.SL_DEFAULT)
+setMode(true)
+setButtons(false)
+paintAutoBuild()
+setStatus("Idle")
