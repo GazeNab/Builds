@@ -1,7 +1,5 @@
 @echo off
 cd /d C:\Builds
 git add .
-set /p msg=Commit message: 
-git commit -m "%msg%"
+git commit -m "Done"
 git push
-pause
