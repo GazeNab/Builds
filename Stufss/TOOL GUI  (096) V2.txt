@@ -1,0 +1,2489 @@
+--// Combined GUI: Fly + Grid + FullBright + Bright tools + Player Eye (optimized)
+
+local Players, RunService, RS, Lighting, TS, VirtualUser, CoreGui, UserInputService =
+    game:GetService("Players"),
+    game:GetService("RunService"),
+    game:GetService("ReplicatedStorage"),
+    game:GetService("Lighting"),
+    game:GetService("TeleportService"),
+    game:GetService("VirtualUser"),
+    game:GetService("CoreGui"),
+    game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+
+-- ══════════════════════════════════════
+--  CONNECTION MANAGEMENT
+-- ══════════════════════════════════════
+local connections = {}
+local function track(conn)
+    connections[#connections + 1] = conn
+    return conn
+end
+
+-- ══════════════════════════════════════
+--  CHARACTER STATE
+-- ══════════════════════════════════════
+local charParts = {}          -- cached BaseParts of current character (used by noclip)
+local charPartConn = nil
+local deathConn = nil
+local lastDeathCFrame = nil
+
+local function getRoot()
+    local c = player.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHum()
+    local c = player.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function cacheCharacterParts(c)
+    table.clear(charParts)
+    if charPartConn then charPartConn:Disconnect(); charPartConn = nil end
+    if not c then return end
+    for _, d in ipairs(c:GetDescendants()) do
+        if d:IsA("BasePart") then table.insert(charParts, d) end
+    end
+    charPartConn = c.DescendantAdded:Connect(function(d)
+        if d:IsA("BasePart") then table.insert(charParts, d) end
+    end)
+end
+
+-- ══════════════════════════════════════
+--  SHARED STATE
+-- ══════════════════════════════════════
+local isGridRunning, isGridPaused = false, false
+local minimized = false
+local camOn = false
+
+-- Treasure / preload coordinates (single source of truth)
+local treasureLocations = {
+    {name = "Map 1",  pos = Vector3.new(-541.53, 144.62, 1145.39)},
+    {name = "Map 2",  pos = Vector3.new(-945.20, 192.30, 751.08)},
+    {name = "Map 3",  pos = Vector3.new(-1021.56, 227.60, 1222.72)},
+    {name = "Map 4",  pos = Vector3.new(-1169.03, 166.60, 183.08)},
+    {name = "Map 5",  pos = Vector3.new(-1125.04, 159.90, -385.30)},
+    {name = "Map 6",  pos = Vector3.new(168.49, 191.15, -380.09)},
+    {name = "Map 7",  pos = Vector3.new(951.99, 155.19, -56.42)},
+    {name = "Map 8",  pos = Vector3.new(1023.53, 208.90, -929.53)},
+    {name = "Map 9",  pos = Vector3.new(-252.79, 180.50, -978.69)},
+    {name = "Map 10", pos = Vector3.new(-469.71, 170.62, -198.41)},
+}
+
+-- ══════════════════════════════════════
+--  PRELOAD AREAS (LOAD ALL CHUNKS)
+-- ══════════════════════════════════════
+local function preloadAllAreas()
+    local c = player.Character or player.CharacterAdded:Wait()
+    c:WaitForChild("HumanoidRootPart")
+    local root = getRoot()
+    if not root then return end
+    local original = root.CFrame
+
+    for _, loc in ipairs(treasureLocations) do
+        local r = getRoot()
+        if not r then return end
+        r.CFrame = CFrame.new(loc.pos)
+        task.wait(0.1)
+    end
+
+    local r = getRoot()
+    if r then r.CFrame = original end
+end
+task.spawn(preloadAllAreas)
+
+-- ══════════════════════════════════════
+--  THEME
+-- ══════════════════════════════════════
+local C = {
+    BG      = Color3.fromRGB(13, 13, 18),
+    TOPBAR  = Color3.fromRGB(20, 20, 30),
+    SURFACE = Color3.fromRGB(22, 22, 32),
+    SURF2   = Color3.fromRGB(30, 30, 44),
+    ACCENT  = Color3.fromRGB(99, 102, 241),
+    SUCCESS = Color3.fromRGB(34, 197, 94),
+    DANGER  = Color3.fromRGB(239, 68, 68),
+    CLOSE   = Color3.fromRGB(220, 38, 38),
+    TXT     = Color3.fromRGB(236, 236, 255),
+    MUTED   = Color3.fromRGB(110, 110, 145),
+    SUN     = Color3.fromRGB(255, 220, 60),
+    DIVIDER = Color3.fromRGB(35, 35, 52),
+}
+
+-- ══════════════════════════════════════
+--  HELPERS
+-- ══════════════════════════════════════
+local function corner(p, r)
+    local c = Instance.new("UICorner", p)
+    c.CornerRadius = UDim.new(0, r or 8)
+    return c
+end
+
+local function stroke(p, col, t)
+    local s = Instance.new("UIStroke", p)
+    s.Color = col or Color3.fromRGB(45, 45, 65)
+    s.Thickness = t or 1
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    return s
+end
+
+local function lbl(parent, text, size, col, xa)
+    local l = Instance.new("TextLabel", parent)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = col or C.TXT
+    l.Font = Enum.Font.GothamBold
+    l.TextSize = size or 12
+    l.TextXAlignment = xa or Enum.TextXAlignment.Left
+    return l
+end
+
+local function btn(parent, text, bg, fg)
+    local b = Instance.new("TextButton", parent)
+    b.Text = text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.BackgroundColor3 = bg
+    b.TextColor3 = fg or C.TXT
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    return b
+end
+
+local function box(parent, txt)
+    local b = Instance.new("TextBox", parent)
+    b.Text = txt
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.BackgroundColor3 = C.SURF2
+    b.TextColor3 = C.TXT
+    b.BorderSizePixel = 0
+    b.ClearTextOnFocus = false
+    b.TextXAlignment = Enum.TextXAlignment.Center
+    corner(b, 5)
+    stroke(b, Color3.fromRGB(55, 55, 80), 1)
+    return b
+end
+
+local function divider(parent, yPos)
+    local d = Instance.new("Frame", parent)
+    d.Size = UDim2.new(1, -20, 0, 1)
+    d.Position = UDim2.new(0, 10, 0, yPos)
+    d.BackgroundColor3 = C.DIVIDER
+    d.BorderSizePixel = 0
+    return d
+end
+
+-- Level and cash readers (grouped in one table to keep the top-level local count low)
+local Stats = {}
+
+function Stats.level(plr)
+    if plr == player then
+        local ok, val = pcall(function()
+            local text = player.PlayerGui.TopUI.Frame.Day.Level.Text
+            return tonumber(text:match("%d+"))
+        end)
+        if ok and val then return val end
+    end
+
+    local lvlAttr = plr:GetAttribute("Level") or plr:GetAttribute("LV")
+    if lvlAttr then return tonumber(lvlAttr) or 0 end
+
+    local leaderstats = plr:FindFirstChild("leaderstats")
+    if leaderstats then
+        local lvlStat = leaderstats:FindFirstChild("Level") or leaderstats:FindFirstChild("LV")
+        if lvlStat and lvlStat:IsA("ValueBase") then
+            return tonumber(lvlStat.Value) or 0
+        end
+    end
+    return 0
+end
+
+function Stats.money(plr)
+    local moneyAttr = plr:GetAttribute("Money")
+    if moneyAttr then return tonumber(moneyAttr) or 0 end
+
+    local leaderstats = plr:FindFirstChild("leaderstats")
+    if leaderstats then
+        local moneyStat = leaderstats:FindFirstChild("Money")
+            or leaderstats:FindFirstChild("Cash")
+            or leaderstats:FindFirstChild("Gold")
+        if moneyStat and moneyStat:IsA("ValueBase") then
+            return tonumber(moneyStat.Value) or 0
+        end
+    end
+    return 0
+end
+
+-- ══════════════════════════════════════
+--  LAYOUT CONSTANTS
+-- ══════════════════════════════════════
+local FRAME_W  = 240
+local HEADER_H = 72
+local PAD      = 12
+local ROW_H    = 28
+local GAP      = 8
+local SMALL_H  = 22
+
+local EYE_MAX_VISIBLE  = 10   -- the list scrolls beyond this many players
+local EYE_ROW_H        = 36
+local EYE_ROW_GAP      = 4
+local EYE_COUNT_H      = 16
+local EYE_MIN_ROWS     = 1    -- never shrink below one row's worth of space
+
+-- Normal player list width, and the wider width used while Level & Cash is open
+local LEFT_CONTENT_W = FRAME_W - PAD * 2
+local MON_EXTRA_W    = 226    -- extra width added to the right when the arrow is open
+local WIDE_W         = FRAME_W + MON_EXTRA_W
+
+-- Height of the list for a given number of players (capped at EYE_MAX_VISIBLE)
+local function eyeListHeightFor(playerCount)
+    local rows = math.clamp(playerCount, EYE_MIN_ROWS, EYE_MAX_VISIBLE)
+    return rows * EYE_ROW_H + (rows - 1) * EYE_ROW_GAP
+end
+
+-- Total body height of the eye tab for a given number of players
+local function eyeBodyHeightFor(playerCount)
+    return GAP + EYE_COUNT_H + GAP + eyeListHeightFor(playerCount) + GAP
+end
+
+-- Level & Cash state and functions (one table to keep top-level locals low)
+local MON = { open = false }
+
+local TAB_HEIGHTS = {
+    130,  -- 1 Fly
+    355,  -- 2 Grid (now includes Paint rows)
+    245,  -- 3 Bright
+    355,  -- 4 Treasure
+    -- 5 Eye: calculated from the player count (see eyeBodyHeightFor)
+}
+local EYE_TAB = 5
+
+local currentTab = 1
+local bodyHeight = TAB_HEIGHTS[1]
+local Key = "P" -- Change this to "I", "O", etc. (Not case sensitive)
+
+-- ══════════════════════════════════════
+--  ROOT GUI
+-- ══════════════════════════════════════
+local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+gui.Name         = "TestToolsGUI"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 2147483647 -- highest possible value, so it draws above other ScreenGuis
+
+local frame = Instance.new("Frame", gui)
+frame.Name             = "MainFrame"
+frame.BackgroundColor3 = C.BG
+frame.BorderSizePixel  = 0
+frame.Active           = true
+frame.Draggable        = true
+corner(frame, 12)
+stroke(frame, Color3.fromRGB(40, 40, 60), 1.5)
+frame.Position = UDim2.new(0.5, -FRAME_W / 2, 0.5, -100)
+frame.Size     = UDim2.new(0, FRAME_W, 0, HEADER_H + bodyHeight)
+
+-- Width is FRAME_W normally, and WIDE_W only while the monitor is open on the Eye tab
+local function frameWidth()
+    if MON.open and currentTab == EYE_TAB then
+        return WIDE_W
+    end
+    return FRAME_W
+end
+
+-- Single place that sets the window size (width and height)
+local function updateFrame()
+    local h = minimized and 32 or (HEADER_H + bodyHeight)
+    frame.Size = UDim2.new(0, frameWidth(), 0, h)
+end
+
+-- ══════════════════════════════════════
+--  HEADER / TOPBAR
+-- ══════════════════════════════════════
+local header = Instance.new("Frame", frame)
+header.Size             = UDim2.new(1, 0, 0, 32)
+header.BackgroundColor3 = C.TOPBAR
+header.BorderSizePixel  = 0
+corner(header, 12)
+
+local hFill = Instance.new("Frame", header)
+hFill.Size             = UDim2.new(1, 0, 0, 12)
+hFill.Position         = UDim2.new(0, 0, 1, -12)
+hFill.BackgroundColor3 = C.TOPBAR
+hFill.BorderSizePixel  = 0
+
+local aBar = Instance.new("Frame", header)
+aBar.Size             = UDim2.new(0, 3, 0, 16)
+aBar.Position         = UDim2.new(0, 10, 0.5, -8)
+aBar.BackgroundColor3 = C.ACCENT
+aBar.BorderSizePixel  = 0
+corner(aBar, 3)
+
+local titleL = lbl(header, "096 Tools", 13, C.TXT)
+titleL.Size           = UDim2.new(1, -120, 1, 0)
+titleL.Position       = UDim2.new(0, 20, 0, 0)
+titleL.TextYAlignment = Enum.TextYAlignment.Center
+titleL.TextTruncate   = Enum.TextTruncate.AtEnd
+titleL.RichText       = true
+
+-- ══════════════════════════════════════
+--  LIVE PING (same logic as the Ping Mirror)
+-- ══════════════════════════════════════
+local pingTargetLabel = nil
+local pingSearchCooldown = 0
+local lastPingText = nil
+
+local function locateTargetLabel()
+    local perfStats = CoreGui:FindFirstChild("RobloxGui")
+        and CoreGui.RobloxGui:FindFirstChild("PerformanceStats")
+    if not perfStats then return nil end
+
+    for _, desc in ipairs(perfStats:GetDescendants()) do
+        if desc:IsA("TextLabel") and desc.Text:lower():find("networkping") then
+            local parent = desc.Parent
+            if parent then
+                for _, sibling in ipairs(parent:GetChildren()) do
+                    if sibling:IsA("TextLabel") and sibling ~= desc then
+                        return sibling
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not pingTargetLabel or not pingTargetLabel.Parent then
+        pingSearchCooldown -= dt
+        if pingSearchCooldown <= 0 then
+            pingSearchCooldown = 0.5
+            pingTargetLabel = locateTargetLabel()
+        end
+    end
+
+    local ms = "--"
+    if pingTargetLabel then
+        ms = string.match(pingTargetLabel.Text, "%d+") or "--"
+    else
+        local ok, value = pcall(function()
+            local perfStats = game:GetService("Stats"):FindFirstChild("PerformanceStats")
+            local pingItem = perfStats and perfStats:FindFirstChild("Ping")
+            return pingItem and pingItem:GetValue()
+        end)
+        if ok and typeof(value) == "number" then
+            ms = tostring(math.floor(value))
+        end
+    end
+
+    if ms ~= lastPingText then
+        lastPingText = ms
+        titleL.Text = '096 Tools <font color="#C8C83C">(' .. ms .. 'ms)</font>'
+    end
+end))
+
+local function hBtn(offsetX, text, bg, fg)
+    local b = btn(header, text, bg, fg)
+    b.Size     = UDim2.new(0, 22, 0, 22)
+    b.Position = UDim2.new(1, offsetX, 0.5, -11)
+    b.TextSize = 11
+    corner(b, 6)
+    return b
+end
+
+local closeBtn    = hBtn(-28, "X", C.CLOSE, Color3.fromRGB(255, 210, 210))
+local minimizeBtn = hBtn(-54, "–", C.SURF2, C.MUTED)
+local rejoinBtn   = hBtn(-80, "🔄", C.SURF2, Color3.fromRGB(140, 160, 255))
+stroke(rejoinBtn, Color3.fromRGB(60, 60, 100), 1)
+local eyeBtn     = hBtn(-106, "🧿", C.SURF2, Color3.fromRGB(140, 160, 255))
+stroke(eyeBtn, Color3.fromRGB(60, 60, 100), 1)
+
+-- ══════════════════════════════════════
+--  TAB BAR (tabs scale with the window width)
+-- ══════════════════════════════════════
+local tabBar = Instance.new("Frame", frame)
+tabBar.Size             = UDim2.new(1, -PAD * 2, 0, 28)
+tabBar.Position         = UDim2.new(0, PAD, 0, 36)
+tabBar.BackgroundColor3 = C.SURF2
+tabBar.BorderSizePixel  = 0
+corner(tabBar, 8)
+
+local TAB_NAMES = { "✈ Fly", "🧱 Grid", "💡 Bright", "🗺 Treasure" }
+local tabBtns   = {}
+
+for i, name in ipairs(TAB_NAMES) do
+    local b = btn(tabBar, name, C.SURF2, C.MUTED)
+    b.Size     = UDim2.new(0.25, -4, 1, -6)
+    b.Position = UDim2.new(0.25 * (i - 1), 2, 0, 3)
+    b.TextSize = 9
+    corner(b, 6)
+    tabBtns[i] = b
+end
+
+local function setTabs(active)
+    for i, t in ipairs(tabBtns) do
+        t.BackgroundColor3 = i == active and C.ACCENT or C.SURFACE
+        t.TextColor3       = i == active and Color3.fromRGB(255, 255, 255) or C.MUTED
+    end
+end
+
+-- ══════════════════════════════════════
+--  BODY CONTAINER
+-- ══════════════════════════════════════
+local body = Instance.new("Frame", frame)
+body.Position               = UDim2.new(0, 0, 0, HEADER_H)
+body.Size                   = UDim2.new(1, 0, 0, bodyHeight)
+body.BackgroundTransparency = 1
+
+local function applyBodyHeight(h)
+    bodyHeight = h
+    body.Size = UDim2.new(1, 0, 0, h)
+    updateFrame()
+end
+
+-- ══════════════════════════════════════
+--  FLY PANEL
+-- ══════════════════════════════════════
+local flyPanel = Instance.new("Frame", body)
+flyPanel.Size                   = UDim2.new(1, 0, 1, 0)
+flyPanel.BackgroundTransparency = 1
+
+local speedRow = Instance.new("Frame", flyPanel)
+speedRow.Size                   = UDim2.new(1, -PAD * 2, 0, ROW_H)
+speedRow.Position               = UDim2.new(0, PAD, 0, GAP)
+speedRow.BackgroundTransparency = 1
+
+local sLbl = lbl(speedRow, "Speed", 11, C.MUTED)
+sLbl.Size           = UDim2.new(0, 44, 1, 0)
+sLbl.TextYAlignment = Enum.TextYAlignment.Center
+
+local speedBox = box(speedRow, "1")
+speedBox.Size     = UDim2.new(0, 38, 1, -4)
+speedBox.Position = UDim2.new(0, 48, 0, 2)
+
+local function smBtn(parent, ox, w, text, bg)
+    local b = btn(parent, text, bg or C.SURF2)
+    b.Size     = UDim2.new(0, w, 1, -4)
+    b.Position = UDim2.new(0, ox, 0, 2)
+    b.TextSize = 14
+    corner(b, 6)
+    stroke(b, Color3.fromRGB(50, 50, 72), 1)
+    return b
+end
+
+local minusBtn = smBtn(speedRow, 90,  28, "−")
+local plusBtn  = smBtn(speedRow, 122, 28, "+")
+local clrBtn   = smBtn(speedRow, 154, 26, "⊗", Color3.fromRGB(40, 28, 50))
+
+local flyToggle = btn(flyPanel, "▶   Enable Flight", C.SUCCESS, Color3.fromRGB(210, 255, 225))
+flyToggle.Size     = UDim2.new(1, -PAD * 2, 0, ROW_H)
+flyToggle.Position = UDim2.new(0, PAD, 0, GAP + ROW_H + GAP)
+corner(flyToggle, 8)
+stroke(flyToggle, Color3.fromRGB(20, 120, 60), 1)
+
+divider(flyPanel, GAP + ROW_H + GAP + ROW_H + GAP + 4)
+
+local camToggle = btn(flyPanel, "👁   3rd Person: OFF", C.SURFACE, C.MUTED)
+camToggle.Size     = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+camToggle.Position = UDim2.new(0, PAD, 0, GAP + ROW_H + GAP + ROW_H + GAP * 2 + 8)
+camToggle.TextSize = 11
+corner(camToggle, 7)
+stroke(camToggle, Color3.fromRGB(55, 55, 80), 1)
+
+local function setCam(state)
+    camOn = state
+    if camOn then
+        player.CameraMode            = Enum.CameraMode.Classic
+        player.CameraMaxZoomDistance = 999
+        player.CameraMinZoomDistance = 0.5
+        camToggle.Text             = "👁   3rd Person: ON"
+        camToggle.TextColor3       = C.ACCENT
+        camToggle.BackgroundColor3 = Color3.fromRGB(18, 18, 38)
+    else
+        player.CameraMode            = Enum.CameraMode.LockFirstPerson
+        player.CameraMaxZoomDistance = 0
+        player.CameraMinZoomDistance = 0
+        camToggle.Text             = "👁   3rd Person: OFF"
+        camToggle.TextColor3       = C.MUTED
+        camToggle.BackgroundColor3 = C.SURFACE
+    end
+end
+
+camToggle.MouseButton1Click:Connect(function() setCam(not camOn) end)
+
+-- Keeps the GUI at the highest display order, in case another script changes it
+track(RunService.Heartbeat:Connect(function()
+    if gui.DisplayOrder ~= 2147483647 then
+        gui.DisplayOrder = 2147483647
+    end
+end))
+
+-- Keeps 3rd person zoom working: the game can reset the zoom limits after respawn,
+-- so re-apply them whenever they drift while 3rd person is ON
+track(RunService.Heartbeat:Connect(function()
+    if not camOn then return end
+    if player.CameraMode ~= Enum.CameraMode.Classic then
+        player.CameraMode = Enum.CameraMode.Classic
+    end
+    if player.CameraMaxZoomDistance ~= 999 then
+        player.CameraMaxZoomDistance = 999
+    end
+    if player.CameraMinZoomDistance ~= 0.5 then
+        player.CameraMinZoomDistance = 0.5
+    end
+end))
+
+-- Fly speed (cached, so the heartbeat never parses the textbox)
+local flySpeed = 1
+local function setSpeed(v)
+    flySpeed = math.max(1, math.floor(tonumber(v) or 1))
+    speedBox.Text = tostring(flySpeed)
+end
+minusBtn.MouseButton1Click:Connect(function() setSpeed(flySpeed - 1) end)
+plusBtn.MouseButton1Click:Connect(function()  setSpeed(flySpeed + 1) end)
+clrBtn.MouseButton1Click:Connect(function()   setSpeed(1) end)
+speedBox.FocusLost:Connect(function() setSpeed(speedBox.Text) end)
+
+-- Fly logic
+local flying = false
+local flyConn, bv, bg = nil, nil, nil
+
+local function setFlyVisual(on)
+    if on then
+        flyToggle.Text             = "⏹   Disable Flight"
+        flyToggle.BackgroundColor3 = C.DANGER
+        flyToggle.TextColor3       = Color3.fromRGB(255, 210, 210)
+    else
+        flyToggle.Text             = "▶   Enable Flight"
+        flyToggle.BackgroundColor3 = C.SUCCESS
+        flyToggle.TextColor3       = Color3.fromRGB(210, 255, 225)
+    end
+end
+
+local function stopFly()
+    flying = false
+    if flyConn then flyConn:Disconnect(); flyConn = nil end
+    if bv then bv:Destroy(); bv = nil end
+    if bg then bg:Destroy(); bg = nil end
+    local hum = getHum()
+    if hum then hum.PlatformStand = false end
+end
+
+local function startFly()
+    local hum, root = getHum(), getRoot()
+    if not (hum and root) then return false end
+
+    flying = true
+    hum.PlatformStand = true
+
+    bv = Instance.new("BodyVelocity")
+    bv.Velocity = Vector3.zero
+    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bv.Parent = root
+
+    bg = Instance.new("BodyGyro")
+    bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    bg.D = 100
+    bg.Parent = root
+
+    flyConn = RunService.Heartbeat:Connect(function()
+        local cam = workspace.CurrentCamera.CFrame
+        local moveDir = hum.MoveDirection
+        local dir = Vector3.zero
+
+        if moveDir.Magnitude > 0 then
+            local localDir = cam:VectorToObjectSpace(moveDir)
+            dir = cam.LookVector * -localDir.Z + cam.RightVector * localDir.X
+        end
+
+        bv.Velocity = dir.Magnitude > 0 and dir.Unit * flySpeed * 50 or Vector3.zero
+        bg.CFrame = CFrame.new(Vector3.zero, Vector3.new(cam.LookVector.X, 0, cam.LookVector.Z))
+    end)
+    return true
+end
+
+flyToggle.MouseButton1Click:Connect(function()
+    if flying then
+        stopFly()
+        setFlyVisual(false)
+    elseif startFly() then
+        setFlyVisual(true)
+    end
+end)
+
+-- ══════════════════════════════════════
+--  GRID PANEL
+-- ══════════════════════════════════════
+local gridPanel = Instance.new("Frame", body)
+gridPanel.Size                   = UDim2.new(1, 0, 1, 0)
+gridPanel.BackgroundTransparency = 1
+gridPanel.Visible                = false
+
+local HW = math.floor((FRAME_W - PAD * 2 - GAP) / 2)
+
+local rcRow = Instance.new("Frame", gridPanel)
+rcRow.Size                   = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+rcRow.Position               = UDim2.new(0, PAD, 0, GAP)
+rcRow.BackgroundTransparency = 1
+
+local function rcPair(parent, labelText, default, ox)
+    local l = lbl(parent, labelText, 10, C.MUTED)
+    l.Size           = UDim2.new(0, 30, 1, 0)
+    l.Position       = UDim2.new(0, ox, 0, 0)
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    local b = box(parent, default)
+    b.Size     = UDim2.new(0, 38, 1, -2)
+    b.Position = UDim2.new(0, ox + 30, 0, 1)
+    return b
+end
+
+local rowBox = rcPair(rcRow, "Rows", "5", 0)
+local colBox = rcPair(rcRow, "Cols", "5", 77)
+local patBox = rcPair(rcRow, "P", "1", 154)
+
+local coordRow = Instance.new("Frame", gridPanel)
+coordRow.Size                   = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+coordRow.Position               = UDim2.new(0, PAD, 0, GAP + SMALL_H + GAP)
+coordRow.BackgroundTransparency = 1
+
+local function coordPair(parent, labelText, default, ox, w)
+    local l = lbl(parent, labelText, 9, C.MUTED)
+    l.Size           = UDim2.new(0, 10, 1, 0)
+    l.Position       = UDim2.new(0, ox, 0, 0)
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    local b = box(parent, default)
+    b.Size     = UDim2.new(0, w, 1, -2)
+    b.Position = UDim2.new(0, ox + 12, 0, 1)
+    b.TextSize = 9
+    return b
+end
+
+local xBox = coordPair(coordRow, "X", "-290", 0,   44)
+local yBox = coordPair(coordRow, "Y", "350",  85,  34)
+local zBox = coordPair(coordRow, "Z", "418",  160, 44)
+
+local gridY0 = GAP + SMALL_H + GAP + SMALL_H + GAP
+divider(gridPanel, gridY0)
+
+local coordDisplayRow = Instance.new("Frame", gridPanel)
+coordDisplayRow.Size                   = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+coordDisplayRow.Position               = UDim2.new(0, PAD, 0, gridY0 + GAP)
+coordDisplayRow.BackgroundTransparency = 1
+
+local coordDisplay = box(coordDisplayRow, "X: 0.0  Y: 0.0  Z: 0.0")
+coordDisplay.Size             = UDim2.new(1, -44, 1, -2)
+coordDisplay.Position         = UDim2.new(0, 0, 0, 1)
+coordDisplay.TextSize         = 11
+coordDisplay.ClearTextOnFocus = false
+
+local function formatPos(p)
+    return string.format("X: %.1f  Y: %.1f  Z: %.1f", p.X, p.Y, p.Z)
+end
+
+-- Refresh the readout at 10Hz, only while the Grid tab is visible and the box isn't being edited
+local coordAccum = 0
+track(RunService.Heartbeat:Connect(function(dt)
+    if not gridPanel.Visible or coordDisplay:IsFocused() then return end
+    coordAccum += dt
+    if coordAccum < 0.1 then return end
+    coordAccum = 0
+    local root = getRoot()
+    if root then coordDisplay.Text = formatPos(root.Position) end
+end))
+
+coordDisplay.FocusLost:Connect(function()
+    local root = getRoot()
+    if root then coordDisplay.Text = formatPos(root.Position) end
+end)
+
+local setCoordBtn = btn(coordDisplayRow, "Set", Color3.fromRGB(40, 50, 70), Color3.fromRGB(140, 180, 255))
+setCoordBtn.Size     = UDim2.new(0, 40, 1, -2)
+setCoordBtn.Position = UDim2.new(1, -40, 0, 1)
+setCoordBtn.TextSize = 10
+corner(setCoordBtn, 5)
+stroke(setCoordBtn, Color3.fromRGB(60, 80, 120), 1)
+
+setCoordBtn.MouseButton1Click:Connect(function()
+    local x = coordDisplay.Text:match("X:%s*([%d.-]+)")
+    local y = coordDisplay.Text:match("Y:%s*([%d.-]+)")
+    local z = coordDisplay.Text:match("Z:%s*([%d.-]+)")
+    if x and y and z then
+        xBox.Text, yBox.Text, zBox.Text = x, y, z
+        setCoordBtn.Text = "✓"
+        task.delay(0.3, function() setCoordBtn.Text = "Set" end)
+    end
+end)
+
+-- Start Grid
+local gridStartY = gridY0 + GAP + SMALL_H + GAP
+local gridStartBtn = btn(gridPanel, "▶   Start Grid", C.SUCCESS, Color3.fromRGB(210, 255, 225))
+gridStartBtn.Size     = UDim2.new(1, -PAD * 2, 0, ROW_H)
+gridStartBtn.Position = UDim2.new(0, PAD, 0, gridStartY)
+corner(gridStartBtn, 8)
+stroke(gridStartBtn, Color3.fromRGB(20, 120, 60), 1)
+
+-- Grid Pause / Stop
+local psY = gridStartY + ROW_H + GAP
+local psRow = Instance.new("Frame", gridPanel)
+psRow.Size                   = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+psRow.Position               = UDim2.new(0, PAD, 0, psY)
+psRow.BackgroundTransparency = 1
+
+local gridPauseBtn = btn(psRow, "⏸  Pause", C.SURF2, C.TXT)
+gridPauseBtn.Size     = UDim2.new(0, HW, 1, 0)
+gridPauseBtn.Position = UDim2.new(0, 0, 0, 0)
+gridPauseBtn.Active   = false
+gridPauseBtn.TextSize = 11
+corner(gridPauseBtn, 7)
+stroke(gridPauseBtn, Color3.fromRGB(70, 70, 110), 1)
+
+local gridStopBtn = btn(psRow, "⏹  Stop", C.DANGER, Color3.fromRGB(255, 210, 210))
+gridStopBtn.Size     = UDim2.new(0, HW, 1, 0)
+gridStopBtn.Position = UDim2.new(0, HW + GAP, 0, 0)
+gridStopBtn.Active   = false
+gridStopBtn.TextSize = 11
+corner(gridStopBtn, 7)
+stroke(gridStopBtn, Color3.fromRGB(120, 20, 20), 1)
+
+-- Paint button row
+local paintRowY = psY + SMALL_H + GAP
+
+local paintBtn = btn(gridPanel, "🎨 Paint", C.ACCENT, Color3.fromRGB(230, 235, 255))
+paintBtn.Size     = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+paintBtn.Position = UDim2.new(0, PAD, 0, paintRowY)
+paintBtn.TextSize = 11
+corner(paintBtn, 5)
+stroke(paintBtn, Color3.fromRGB(80, 85, 160), 1)
+
+-- Paint pause / stop row
+local paintCtrlY = paintRowY + SMALL_H + GAP
+
+local paintPauseBtn = btn(gridPanel, "⏸  Pause Paint", C.SURF2, C.TXT)
+paintPauseBtn.Size     = UDim2.new(0, HW, 0, SMALL_H)
+paintPauseBtn.Position = UDim2.new(0, PAD, 0, paintCtrlY)
+paintPauseBtn.TextSize = 11
+corner(paintPauseBtn, 7)
+stroke(paintPauseBtn, Color3.fromRGB(70, 70, 110), 1)
+
+local paintStopBtn = btn(gridPanel, "⏹  Stop Paint", C.DANGER, Color3.fromRGB(255, 210, 210))
+paintStopBtn.Size     = UDim2.new(0, HW, 0, SMALL_H)
+paintStopBtn.Position = UDim2.new(0, PAD + HW + GAP, 0, paintCtrlY)
+paintStopBtn.TextSize = 11
+corner(paintStopBtn, 7)
+stroke(paintStopBtn, Color3.fromRGB(120, 20, 20), 1)
+
+-- Delete buttons
+local deleteY = paintCtrlY + SMALL_H + GAP
+divider(gridPanel, deleteY)
+
+local function deleteBtn(text, yOff)
+    local b = btn(gridPanel, text, C.SURF2, C.TXT)
+    b.Size     = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+    b.Position = UDim2.new(0, PAD, 0, deleteY + GAP + yOff)
+    b.TextSize = 11
+    corner(b, 7)
+    stroke(b, Color3.fromRGB(100, 45, 45), 1)
+    return b
+end
+
+local gridDeleteBtn  = deleteBtn("🗑  Delete Tracked Walls", 0)
+local deleteAllBtn   = deleteBtn("💣  Delete All Parts", SMALL_H + GAP)
+local deleteGhostBtn = deleteBtn("👻  Delete Ghost Walls", (SMALL_H + GAP) * 2)
+
+local statusY = deleteY + GAP + (SMALL_H + GAP) * 3
+local gridStatusLbl = lbl(gridPanel, "Idle", 10, C.MUTED)
+gridStatusLbl.Size           = UDim2.new(1, -PAD * 2, 0, 14)
+gridStatusLbl.Position       = UDim2.new(0, PAD, 0, statusY)
+gridStatusLbl.TextXAlignment = Enum.TextXAlignment.Center
+
+-- Grid state
+local floatForce, trackConn = nil, nil
+local trackedWalls = {}  -- set: [instance] = true (pruned when destroyed)
+local trackedOrder = {}  -- same walls in spawn order, so the paint pattern lines up
+local targetName = "Big Wall [GigglesaurusR3X]"
+
+local function gridCleanUp()
+    if floatForce then floatForce:Destroy(); floatForce = nil end
+    if trackConn then trackConn:Disconnect(); trackConn = nil end
+end
+
+local function setGridBtns(running)
+    gridStartBtn.Active           = not running
+    gridPauseBtn.Active           = running
+    gridStopBtn.Active            = running
+    gridStartBtn.BackgroundColor3 = running and C.SURF2 or C.SUCCESS
+    gridStartBtn.Text             = running and "⏳   Running..." or "▶   Start Grid"
+end
+
+local function findTargetPart(item)
+    return item:FindFirstChild("Part") or item:FindFirstChild("Light") or item:FindFirstChild("Bar")
+end
+
+gridDeleteBtn.MouseButton1Click:Connect(function()
+    local rem = RS:FindFirstChild("Remotes"); if not rem then return end
+    local ta  = rem:FindFirstChild("ToolAction"); if not ta then return end
+    local n = 0
+    for item in pairs(trackedWalls) do
+        if item.Parent then
+            local p = findTargetPart(item)
+            if p then ta:FireServer(p); n += 1 end
+        end
+    end
+    gridStatusLbl.Text = "Deleted " .. n .. " tracked walls"
+    table.clear(trackedWalls)
+    table.clear(trackedOrder)
+end)
+
+deleteAllBtn.MouseButton1Click:Connect(function()
+    local interactFolder = workspace:FindFirstChild("Interact")
+    if not interactFolder then
+        warn("Interact folder not found in Workspace")
+        return
+    end
+    local keyword = player.Name
+    local toolActionRemote = RS:WaitForChild("Remotes"):WaitForChild("ToolAction")
+    local targets = {}
+    for _, item in ipairs(interactFolder:GetChildren()) do
+        if string.find(item.Name, keyword) then
+            local targetPart = findTargetPart(item)
+            if not targetPart then
+                for _, child in ipairs(item:GetDescendants()) do
+                    if child:IsA("BasePart") then targetPart = child; break end
+                end
+            end
+            if targetPart then
+                table.insert(targets, targetPart)
+            else
+                warn("Found owned item but couldn't find a target part inside it:", item.Name)
+            end
+        end
+    end
+    gridStatusLbl.Text = "Found " .. #targets .. " owned items. Wiping..."
+    for i, targetPart in ipairs(targets) do
+        toolActionRemote:FireServer(targetPart)
+        if i % 4 == 0 then task.wait() end
+    end
+    gridStatusLbl.Text = "Wiped " .. #targets .. " items"
+end)
+
+deleteGhostBtn.MouseButton1Click:Connect(function()
+    local keyword = player.Name
+    local targets = {}
+    gridStatusLbl.Text = "Scanning for '" .. keyword .. "'..."
+    local scanCount = 0
+    local function tick_()
+        scanCount += 1
+        if scanCount % 300 == 0 then task.wait() end
+    end
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        tick_()
+        if string.find(obj.Name, keyword) then
+            local part = obj:FindFirstChild("Part") or obj:FindFirstChild("Union")
+                or obj:FindFirstChild("Light") or obj:FindFirstChild("Bar")
+            if not part then
+                for _, child in ipairs(obj:GetDescendants()) do
+                    tick_()
+                    if child:IsA("BasePart") then part = child; break end
+                end
+            end
+            if part and math.floor(part.Transparency * 100 + 0.5) / 100 == 0.65 then
+                table.insert(targets, obj)
+            end
+        end
+    end
+    gridStatusLbl.Text = "Found " .. #targets .. " ghosts. Removing..."
+    local removed = 0
+    for i, obj in ipairs(targets) do
+        if obj.Parent then
+            obj:Destroy()
+            removed += 1
+        end
+        if i % 30 == 0 then task.wait() end
+    end
+    gridStatusLbl.Text = "Removed " .. removed .. " ghost parts"
+end)
+
+gridPauseBtn.MouseButton1Click:Connect(function()
+    isGridPaused = not isGridPaused
+    gridPauseBtn.Text  = isGridPaused and "▶  Resume" or "⏸  Pause"
+    gridStatusLbl.Text = isGridPaused and "Paused" or "Running grid sequence..."
+end)
+
+gridStopBtn.MouseButton1Click:Connect(function()
+    isGridRunning, isGridPaused = false, false
+    gridCleanUp()
+    setGridBtns(false)
+    gridStatusLbl.Text = "Stopped"
+end)
+
+gridStartBtn.MouseButton1Click:Connect(function()
+    if isGridRunning then return end
+    isGridRunning, isGridPaused = true, false
+    setGridBtns(true)
+    gridStatusLbl.Text = "Running grid sequence..."
+
+    local startX    = tonumber(xBox.Text) or -290.0000305175781
+    local baseY     = tonumber(yBox.Text) or 350
+    local baseZ     = tonumber(zBox.Text) or 418.0000305175781
+    local valueD    = 11
+    local totalRows = math.max(1, math.floor(tonumber(rowBox.Text) or 5))
+    local totalCols = math.max(1, math.floor(tonumber(colBox.Text) or 5))
+
+    local interact = workspace:WaitForChild("Interact")
+    trackConn = interact.ChildAdded:Connect(function(c)
+        if c.Name == targetName then
+            trackedWalls[c] = true
+            table.insert(trackedOrder, c)
+            c.Destroying:Connect(function() trackedWalls[c] = nil end)
+        end
+    end)
+
+    local rp = getRoot()
+    if rp then
+        floatForce = Instance.new("BodyPosition")
+        floatForce.MaxForce = Vector3.new(0, math.huge, 0)
+        floatForce.D = 500
+        floatForce.P = 10000
+        floatForce.Position = Vector3.new(startX, baseY, baseZ)
+        floatForce.Parent = rp
+    end
+
+    local rem = RS:FindFirstChild("Remotes")
+    local rot = CFrame.Angles(1.5707963705062866, 5.960464477539063e-08, 1.5707963705062866)
+
+    for row = 0, totalRows - 1 do
+        if not isGridRunning then break end
+        local curX = startX + (18 * row)
+        local rp2 = getRoot()
+        if rp2 then
+            rp2.AssemblyLinearVelocity  = Vector3.zero
+            rp2.AssemblyAngularVelocity = Vector3.zero
+            rp2.CFrame = CFrame.new(curX, baseY, baseZ)
+            if floatForce then floatForce.Position = Vector3.new(curX, baseY, baseZ) end
+        end
+        task.wait(0.25)
+
+        for i = 1, totalCols do
+            if not isGridRunning then break end
+            while isGridPaused and isGridRunning do task.wait(0.1) end
+
+            local tpZ   = baseZ - (valueD * (i - 1))
+            local dropZ = baseZ - (valueD * i)
+            local tpPos   = Vector3.new(curX, baseY, tpZ)
+            local dropPos = Vector3.new(curX, baseY, dropZ)
+
+            local rp3 = getRoot()
+            if rp3 then
+                rp3.AssemblyLinearVelocity  = Vector3.zero
+                rp3.AssemblyAngularVelocity = Vector3.zero
+                rp3.CFrame = CFrame.new(tpPos)
+                if floatForce then floatForce.Position = tpPos end
+            end
+            task.wait(0.001)
+
+            if rem and rem:FindFirstChild("Craft") then
+                rem.Craft:FireServer("Big Wall")
+            end
+            task.wait(0.001)
+
+            if rem and rem:FindFirstChild("Drop") then
+                rem.Drop:InvokeServer(
+                    dropPos,
+                    CFrame.new(0, 0, 0) * rot,
+                    true,
+                    CFrame.new(curX, baseY, dropZ) * rot
+                )
+            end
+            task.wait(0.001)
+        end
+        task.wait(0.001)
+    end
+
+    gridCleanUp()
+    isGridRunning, isGridPaused = false, false
+    setGridBtns(false)
+    gridStatusLbl.Text = "Idle"
+end)
+
+-- ══════════════════════════════════════
+--  DESIGN PATTERNS TABLE (10 DESIGNS)
+-- ══════════════════════════════════════
+local Designs = {
+    [1] = function(r, c, totalRows, totalCols)
+        local isEven = (r + c) % 2 == 0
+        if isEven then
+            return Color3.fromRGB(255, 100, 100)
+        else
+            return Color3.fromRGB(100, 150, 255)
+        end
+    end,
+
+    [2] = function(r, c, totalRows, totalCols)
+        local centerR = totalRows / 2
+        local centerC = totalCols / 2
+        local distR = math.abs(r - centerR) / centerR
+        local distC = math.abs(c - centerC) / centerC
+        local distance = math.sqrt(distR * distR + distC * distC)
+
+        if distance < 0.3 then
+            return Color3.fromRGB(255, 200, 50)
+        elseif distance < 0.6 then
+            return Color3.fromRGB(150, 200, 255)
+        else
+            return Color3.fromRGB(100, 100, 150)
+        end
+    end,
+
+    [3] = function(r, c, totalRows, totalCols)
+        local waveR = math.sin((r / totalRows) * math.pi) * 100
+        local waveC = math.cos((c / totalCols) * math.pi * 2) * 100
+        local combined = (waveR + waveC) / 2
+        local normalized = (combined + 100) / 200
+
+        local r_val = math.floor(100 + normalized * 155)
+        local g_val = math.floor(100 + (1 - normalized) * 155)
+        local b_val = math.floor(150 + normalized * 105)
+
+        return Color3.fromRGB(r_val, g_val, b_val)
+    end,
+
+    [4] = function(r, c, totalRows, totalCols)
+        local progress = c / totalCols
+        local r_val = math.floor(255 * progress)
+        local g_val = math.floor(100 + (155 * (1 - progress)))
+        local b_val = math.floor(200)
+        return Color3.fromRGB(r_val, g_val, b_val)
+    end,
+
+    [5] = function(r, c, totalRows, totalCols)
+        local progress = r / totalRows
+        local r_val = math.floor(50 + (200 * progress))
+        local g_val = math.floor(255 * (1 - progress))
+        local b_val = math.floor(100 + (155 * progress))
+        return Color3.fromRGB(r_val, g_val, b_val)
+    end,
+
+    [6] = function(r, c, totalRows, totalCols)
+        local hue = ((r + c) / (totalRows + totalCols)) * 360
+        local sector = hue / 60
+        local x = (1 - math.abs((sector % 2) - 1)) * 255
+
+        if sector < 1 then return Color3.fromRGB(255, x, 0)
+        elseif sector < 2 then return Color3.fromRGB(x, 255, 0)
+        elseif sector < 3 then return Color3.fromRGB(0, 255, x)
+        elseif sector < 4 then return Color3.fromRGB(0, x, 255)
+        elseif sector < 5 then return Color3.fromRGB(x, 0, 255)
+        else return Color3.fromRGB(255, 0, x) end
+    end,
+
+    [7] = function(r, c, totalRows, totalCols)
+        if r % 2 == 0 then
+            return Color3.fromRGB(200, 200, 50)
+        else
+            return Color3.fromRGB(50, 50, 200)
+        end
+    end,
+
+    [8] = function(r, c, totalRows, totalCols)
+        if c % 2 == 0 then
+            return Color3.fromRGB(255, 100, 100)
+        else
+            return Color3.fromRGB(100, 255, 100)
+        end
+    end,
+
+    [9] = function(r, c, totalRows, totalCols)
+        local centerR = totalRows / 2
+        local centerC = totalCols / 2
+        local distR = math.abs(r - centerR)
+        local distC = math.abs(c - centerC)
+        local distance = math.sqrt(distR * distR + distC * distC)
+        local maxDist = math.sqrt(centerR * centerR + centerC * centerC)
+        local ring = math.floor((distance / maxDist) * 3) % 2
+
+        if ring == 0 then
+            return Color3.fromRGB(255, 150, 0)
+        else
+            return Color3.fromRGB(0, 150, 255)
+        end
+    end,
+
+    [10] = function(r, c, totalRows, totalCols)
+        local seed = (r * 73856093) ^ (c * 19349663)
+        local r_val = (seed % 256)
+        local g_val = ((seed / 256) % 256)
+        local b_val = ((seed / 65536) % 256)
+        return Color3.fromRGB(r_val, g_val, b_val)
+    end
+}
+
+-- ══════════════════════════════════════
+--  PAINT TOOL DETECTION
+-- ══════════════════════════════════════
+local function detectPaintTool()
+    local toolsFolder = workspace:FindFirstChild("Tools")
+    if not toolsFolder then return nil end
+
+    for _, toolFolder in ipairs(toolsFolder:GetChildren()) do
+        if toolFolder:FindFirstChild("RemoteEvent") then
+            return toolFolder.Name
+        end
+    end
+    return nil
+end
+
+-- Returns every BasePart inside a wall model (inner wall, border, etc.)
+local function getWallParts(model)
+    local parts = {}
+    if model:IsA("BasePart") then
+        table.insert(parts, model)
+    end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            table.insert(parts, d)
+        end
+    end
+    return parts
+end
+
+-- ══════════════════════════════════════
+--  PAINT LOGIC (PAUSE / STOP / RETRY MISSED)
+-- ══════════════════════════════════════
+local PAINT_DELAY   = 0.35
+local PAINT_RETRIES = 3
+
+local paintState = { running = false, paused = false, stop = false }
+local lastPaint  = nil -- { key = "...", jobs = { {part, color}, ... } }
+
+local function colorsMatch(a, b)
+    return math.abs(a.R - b.R) < 0.02
+        and math.abs(a.G - b.G) < 0.02
+        and math.abs(a.B - b.B) < 0.02
+end
+
+local function waitWhilePaused()
+    while paintState.paused and not paintState.stop do
+        task.wait(0.1)
+    end
+    return not paintState.stop
+end
+
+-- jobs: array of { part = BasePart, color = Color3 }
+local function runPaintJobs(jobs, colorRemote, toolActionRemote, label)
+    local total = #jobs
+    for i, job in ipairs(jobs) do
+        if not waitWhilePaused() then break end
+        if job.part and job.part.Parent then
+            colorRemote:FireServer(job.color)
+            toolActionRemote:FireServer(job.part)
+            gridStatusLbl.Text = label .. " " .. i .. "/" .. total
+            task.wait(PAINT_DELAY)
+        end
+    end
+end
+
+-- Returns the jobs whose part color does not match the target yet
+local function findMissed(jobs)
+    local missed = {}
+    for _, job in ipairs(jobs) do
+        if job.part and job.part.Parent and not colorsMatch(job.part.Color, job.color) then
+            table.insert(missed, job)
+        end
+    end
+    return missed
+end
+
+paintBtn.MouseButton1Click:Connect(function()
+    if paintState.running then return end
+
+    local patternID = tonumber(patBox.Text)
+    if not patternID or patternID < 1 or patternID > 10 then
+        warn("Invalid pattern ID. Use 1-10.")
+        gridStatusLbl.Text = "❌ Invalid pattern (1-10)"
+        return
+    end
+
+    local totalRows = math.max(1, math.floor(tonumber(rowBox.Text) or 5))
+    local totalCols = math.max(1, math.floor(tonumber(colBox.Text) or 5))
+    local key = patternID .. ":" .. totalRows .. "x" .. totalCols
+
+    -- Same pattern and grid as last time: only repaint what's still wrong
+    local jobs
+    if lastPaint and lastPaint.key == key then
+        jobs = findMissed(lastPaint.jobs)
+        if #jobs == 0 then
+            gridStatusLbl.Text = "✅ Everything is already painted"
+            return
+        end
+    end
+
+    -- Build the wall list (in spawn order) only when there's no previous run to resume
+    local uniqueWalls = {}
+    if not jobs then
+        for _, wall in ipairs(trackedOrder) do
+            if trackedWalls[wall] and wall.Parent then
+                table.insert(uniqueWalls, wall)
+            end
+        end
+        if #uniqueWalls == 0 then
+            gridStatusLbl.Text = "❌ No tracked walls found! Run grid first."
+            return
+        end
+    end
+
+    gridStatusLbl.Text = "🔍 Detecting paint tool..."
+    local paintToolNumber = detectPaintTool()
+    if not paintToolNumber then
+        gridStatusLbl.Text = "❌ Paint tool not found! Equip it first."
+        return
+    end
+
+    local colorRemote = nil
+    pcall(function()
+        colorRemote = workspace:WaitForChild("Tools"):WaitForChild(paintToolNumber):WaitForChild("RemoteEvent")
+    end)
+    if not colorRemote then
+        gridStatusLbl.Text = "❌ Could not connect to paint tool remote!"
+        return
+    end
+
+    local rem = RS:FindFirstChild("Remotes")
+    local toolActionRemote = rem and rem:FindFirstChild("ToolAction")
+    if not toolActionRemote then
+        gridStatusLbl.Text = "❌ ToolAction remote not found!"
+        return
+    end
+
+    if not jobs then
+        local designFunc = Designs[patternID]
+        jobs = {}
+        for idx, wallModel in ipairs(uniqueWalls) do
+            local row = math.floor((idx - 1) / totalCols)
+            local col = (idx - 1) % totalCols
+            local color = designFunc(row, col, totalRows, totalCols)
+            for _, part in ipairs(getWallParts(wallModel)) do
+                table.insert(jobs, { part = part, color = color })
+            end
+        end
+    end
+
+    -- Start the run
+    paintState.running = true
+    paintState.paused  = false
+    paintState.stop    = false
+    paintPauseBtn.Text = "⏸  Pause Paint"
+
+    gridStatusLbl.Text = "🎨 Painting " .. #jobs .. " parts..."
+    runPaintJobs(jobs, colorRemote, toolActionRemote, "🎨 Painting")
+
+    -- Check for missed parts and repaint only those
+    for pass = 1, PAINT_RETRIES do
+        if paintState.stop then break end
+        task.wait(1)
+        local missed = findMissed(jobs)
+        if #missed == 0 then break end
+        runPaintJobs(missed, colorRemote, toolActionRemote, "🔁 Fixing (pass " .. pass .. ")")
+    end
+
+    local wasStopped = paintState.stop
+    local remaining = findMissed(jobs)
+
+    paintState.running = false
+    paintState.paused  = false
+    paintState.stop    = false
+    paintPauseBtn.Text = "⏸  Pause Paint"
+
+    lastPaint = { key = key, jobs = jobs }
+
+    if wasStopped then
+        gridStatusLbl.Text = "⏹ Paint stopped. Press Paint to continue the rest."
+    elseif #remaining == 0 then
+        gridStatusLbl.Text = "✅ All " .. #jobs .. " parts painted"
+    else
+        gridStatusLbl.Text = "⚠ " .. #remaining .. " parts still wrong. Press Paint to fix only those."
+    end
+end)
+
+paintPauseBtn.MouseButton1Click:Connect(function()
+    if not paintState.running then return end
+    paintState.paused = not paintState.paused
+    paintPauseBtn.Text = paintState.paused and "▶  Resume Paint" or "⏸  Pause Paint"
+    if paintState.paused then
+        gridStatusLbl.Text = "⏸ Paint paused"
+    end
+end)
+
+paintStopBtn.MouseButton1Click:Connect(function()
+    if not paintState.running then return end
+    paintState.stop   = true
+    paintState.paused = false
+end)
+
+-- ══════════════════════════════════════
+--  FULLBRIGHT LOGIC
+-- ══════════════════════════════════════
+local FB = {
+    active = false,
+    brightness = 0.5,
+    conn = nil,
+    atmosConn = nil,
+    saved = nil,       -- snapshot of lighting taken right before FullBright turns on
+    hiddenAtmos = {},  -- atmospheres we detached, put back when FullBright turns off
+}
+
+local FB_SAVE_PROPS = {
+    "Brightness", "ClockTime", "FogEnd", "FogStart", "FogColor",
+    "GlobalShadows", "OutdoorAmbient", "Ambient",
+}
+
+local FB_WATCH = {
+    Brightness = true, ClockTime = true, FogEnd = true,
+    GlobalShadows = true, OutdoorAmbient = true,
+}
+
+-- Only writes a property when it actually differs, so Lighting.Changed can't loop
+local function setIfDiff(prop, value)
+    if Lighting[prop] ~= value then Lighting[prop] = value end
+end
+
+local function applyFullBright()
+    local b = FB.brightness
+    setIfDiff("Brightness", math.abs(b))
+    setIfDiff("FogEnd", 100000)
+    setIfDiff("GlobalShadows", false)
+    if b < 0 then
+        setIfDiff("ClockTime", 0)
+        setIfDiff("OutdoorAmbient", Color3.new(0, 0, 0))
+    else
+        setIfDiff("ClockTime", 14)
+        setIfDiff("OutdoorAmbient", Color3.new(1, 1, 1))
+    end
+end
+
+-- Detach instead of destroy, so the atmosphere can be put back later
+local function hideAtmosphere(atmo)
+    if atmo.Parent == Lighting then
+        atmo.Parent = nil
+        table.insert(FB.hiddenAtmos, atmo)
+    end
+end
+
+local function setFullBright(on)
+    if FB.conn then FB.conn:Disconnect(); FB.conn = nil end
+    if FB.atmosConn then FB.atmosConn:Disconnect(); FB.atmosConn = nil end
+
+    if on then
+        if not FB.active then
+            -- Save exactly what the game looks like right now
+            FB.saved = {}
+            for _, prop in ipairs(FB_SAVE_PROPS) do
+                FB.saved[prop] = Lighting[prop]
+            end
+        end
+        FB.active = true
+
+        applyFullBright()
+        for _, v in ipairs(Lighting:GetChildren()) do
+            if v:IsA("Atmosphere") then hideAtmosphere(v) end
+        end
+
+        FB.conn = Lighting.Changed:Connect(function(prop)
+            if FB.active and FB_WATCH[prop] then applyFullBright() end
+        end)
+        FB.atmosConn = Lighting.ChildAdded:Connect(function(c)
+            if FB.active and c:IsA("Atmosphere") then hideAtmosphere(c) end
+        end)
+    else
+        FB.active = false
+
+        -- Restore the snapshot taken when FullBright was turned on
+        if FB.saved then
+            for prop, value in pairs(FB.saved) do
+                setIfDiff(prop, value)
+            end
+            FB.saved = nil
+        end
+
+        -- Put the atmospheres back
+        for _, atmo in ipairs(FB.hiddenAtmos) do
+            if atmo.Parent == nil then atmo.Parent = Lighting end
+        end
+        table.clear(FB.hiddenAtmos)
+    end
+end
+
+-- ══════════════════════════════════════
+--  BRIGHT PANEL (FULLBRIGHT, FOOD, NOCLIP, SCP, AFK, TELEPORT)
+-- ══════════════════════════════════════
+local brightPanel = Instance.new("Frame", body)
+brightPanel.Size                   = UDim2.new(1, 0, 1, 0)
+brightPanel.BackgroundTransparency = 1
+brightPanel.Visible                = false
+
+local brightRow = Instance.new("Frame", brightPanel)
+brightRow.Size                   = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+brightRow.Position               = UDim2.new(0, PAD, 0, GAP)
+brightRow.BackgroundTransparency = 1
+
+local brightLbl = lbl(brightRow, "Brightness", 11, C.MUTED)
+brightLbl.Size           = UDim2.new(0, 80, 1, 0)
+brightLbl.TextYAlignment = Enum.TextYAlignment.Center
+
+local brightBox = box(brightRow, "0.5")
+brightBox.Size     = UDim2.new(0, 50, 1, -2)
+brightBox.Position = UDim2.new(0, 85, 0, 1)
+brightBox.TextSize = 10
+
+local brightToggle = btn(brightPanel, "○   FullBright: OFF", C.SURFACE, C.MUTED)
+brightToggle.Size     = UDim2.new(1, -PAD * 2, 0, ROW_H)
+brightToggle.Position = UDim2.new(0, PAD, 0, GAP + SMALL_H + GAP)
+corner(brightToggle, 8)
+stroke(brightToggle, Color3.fromRGB(200, 160, 20), 1)
+
+local function setBrightVisual(on)
+    if on then
+        brightToggle.Text             = "●   FullBright: ON"
+        brightToggle.TextColor3       = C.SUN
+        brightToggle.BackgroundColor3 = Color3.fromRGB(32, 28, 8)
+    else
+        brightToggle.Text             = "○   FullBright: OFF"
+        brightToggle.TextColor3       = C.MUTED
+        brightToggle.BackgroundColor3 = C.SURFACE
+    end
+end
+
+local CAP = { active = false, snap = nil, atmos = {}, saved = nil,
+              clones = {}, hidden = {}, conn = nil, atmosConn = nil, turnOff = nil }
+
+-- ══════════════════════════════════════
+--  CAPTURED FULLBRIGHT (SET captures the current lighting, ON/OFF applies it)
+-- ══════════════════════════════════════
+do
+    local CAP_ROW_Y  = GAP + SMALL_H + GAP + ROW_H + GAP
+    local CAP_BROWN   = Color3.fromRGB(110, 70, 30)
+    local CAP_BROWN_T = Color3.fromRGB(245, 225, 195)
+    local CAP_BROWN_S = Color3.fromRGB(160, 100, 45)
+    local CAP_BROWN_ON = Color3.fromRGB(150, 95, 35)
+
+    local CAP_PROPS = { "Brightness", "ClockTime", "FogEnd", "FogStart", "FogColor",
+                        "GlobalShadows", "OutdoorAmbient", "Ambient" }
+    local CAP_ATMO  = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" }
+    local CAP_WATCH = {}
+    for _, p in ipairs(CAP_PROPS) do CAP_WATCH[p] = true end
+
+    local function applyCaptured()
+        for _, prop in ipairs(CAP_PROPS) do
+            if CAP.snap[prop] ~= nil then setIfDiff(prop, CAP.snap[prop]) end
+        end
+    end
+
+    -- Reads the current lighting and atmosphere values into CAP
+    local function captureLighting()
+        local snap = {}
+        for _, prop in ipairs(CAP_PROPS) do snap[prop] = Lighting[prop] end
+        local atmos = {}
+        for _, v in ipairs(Lighting:GetChildren()) do
+            if v:IsA("Atmosphere") then
+                local d = {}
+                for _, p in ipairs(CAP_ATMO) do d[p] = v[p] end
+                table.insert(atmos, d)
+            end
+        end
+        CAP.snap, CAP.atmos = snap, atmos
+    end
+
+    local function setCaptured(on)
+        if CAP.conn then CAP.conn:Disconnect(); CAP.conn = nil end
+        if CAP.atmosConn then CAP.atmosConn:Disconnect(); CAP.atmosConn = nil end
+
+        if on then
+            if not CAP.snap then return false end
+            if not CAP.active then
+                CAP.saved = {}
+                for _, prop in ipairs(CAP_PROPS) do CAP.saved[prop] = Lighting[prop] end
+            end
+            CAP.active = true
+
+            applyCaptured()
+            for _, v in ipairs(Lighting:GetChildren()) do
+                if v:IsA("Atmosphere") then
+                    v.Parent = nil
+                    table.insert(CAP.hidden, v)
+                end
+            end
+            for _, d in ipairs(CAP.atmos) do
+                local a = Instance.new("Atmosphere")
+                for p, val in pairs(d) do a[p] = val end
+                table.insert(CAP.clones, a) -- insert before parenting so the ChildAdded hook skips it
+                a.Parent = Lighting
+            end
+
+            CAP.conn = Lighting.Changed:Connect(function(prop)
+                if CAP.active and CAP_WATCH[prop] then applyCaptured() end
+            end)
+            CAP.atmosConn = Lighting.ChildAdded:Connect(function(c)
+                if CAP.active and c:IsA("Atmosphere") and not table.find(CAP.clones, c) then
+                    c.Parent = nil
+                    table.insert(CAP.hidden, c)
+                end
+            end)
+        else
+            CAP.active = false
+            if CAP.saved then
+                for prop, value in pairs(CAP.saved) do setIfDiff(prop, value) end
+                CAP.saved = nil
+            end
+            for _, a in ipairs(CAP.clones) do a:Destroy() end
+            table.clear(CAP.clones)
+            for _, a in ipairs(CAP.hidden) do
+                if a.Parent == nil then a.Parent = Lighting end
+            end
+            table.clear(CAP.hidden)
+        end
+        return true
+    end
+
+    -- Buttons: left = ON/OFF, right = SET (brown, split in half)
+    local capToggle = btn(brightPanel, "○  FullBright 2: OFF", CAP_BROWN, CAP_BROWN_T)
+    capToggle.Size     = UDim2.new(0.5, -(PAD + GAP / 2), 0, ROW_H)
+    capToggle.Position = UDim2.new(0, PAD, 0, CAP_ROW_Y)
+    capToggle.TextSize = 11
+    corner(capToggle, 8)
+    stroke(capToggle, CAP_BROWN_S, 1)
+
+    local capSet = btn(brightPanel, "SET", Color3.fromRGB(70, 45, 20), CAP_BROWN_T)
+    capSet.Size     = UDim2.new(0.5, -(PAD + GAP / 2), 0, ROW_H)
+    capSet.Position = UDim2.new(0.5, GAP / 2, 0, CAP_ROW_Y)
+    capSet.TextSize = 11
+    corner(capSet, 8)
+    stroke(capSet, CAP_BROWN_S, 1)
+
+    local function setCapVisual(on)
+        if on then
+            capToggle.Text             = "●  FullBright 2: ON"
+            capToggle.TextColor3       = Color3.fromRGB(255, 240, 215)
+            capToggle.BackgroundColor3 = CAP_BROWN_ON
+        else
+            capToggle.Text             = "○  FullBright 2: OFF"
+            capToggle.TextColor3       = CAP_BROWN_T
+            capToggle.BackgroundColor3 = CAP_BROWN
+        end
+    end
+
+    -- Only one FullBright runs at a time
+    CAP.turnOff = function()
+        if CAP.active then
+            setCaptured(false)
+            setCapVisual(false)
+        end
+    end
+
+    capToggle.MouseButton1Click:Connect(function()
+        if CAP.active then
+            CAP.turnOff()
+            return
+        end
+        if not CAP.snap then
+            capToggle.Text = "○  Press SET first"
+            task.delay(1.5, function()
+                if not CAP.active then setCapVisual(false) end
+            end)
+            return
+        end
+        if FB.active then
+            setFullBright(false)
+            setBrightVisual(false)
+        end
+        if setCaptured(true) then setCapVisual(true) end
+    end)
+
+    capSet.MouseButton1Click:Connect(function()
+        -- Turn off any active FullBright first so the capture is the real game lighting
+        CAP.turnOff()
+        if FB.active then
+            setFullBright(false)
+            setBrightVisual(false)
+        end
+        captureLighting()
+        capSet.Text = "SAVED ✓"
+        task.delay(1, function() capSet.Text = "SET" end)
+    end)
+end
+
+brightToggle.MouseButton1Click:Connect(function()
+    local on = not FB.active
+    if on then CAP.turnOff(); FB.brightness = tonumber(brightBox.Text) or 0.5 end
+    setFullBright(on)
+    setBrightVisual(on)
+end)
+
+brightBox.FocusLost:Connect(function()
+    FB.brightness = tonumber(brightBox.Text) or 0.5
+    if FB.active then applyFullBright() end
+end)
+
+divider(brightPanel, GAP + SMALL_H + GAP + ROW_H + GAP + ROW_H + GAP + 4)
+
+local BRIGHT_Y0 = 126
+local ITEM_STEP = SMALL_H + GAP
+
+local function brightItem(index, text, strokeCol)
+    local b = btn(brightPanel, text, C.SURFACE, C.MUTED)
+    b.Size     = UDim2.new(1, -PAD * 2, 0, SMALL_H)
+    b.Position = UDim2.new(0, PAD, 0, BRIGHT_Y0 + (index - 1) * ITEM_STEP)
+    b.TextSize = 11
+    corner(b, 7)
+    stroke(b, strokeCol, 1)
+    return b
+end
+
+-- ── FOOD
+local Food = { active = false, token = 0 }
+local foodToggle = brightItem(1, "🍖   Food: OFF", Color3.fromRGB(20, 120, 60))
+
+local function setFood(on)
+    Food.active = on
+    Food.token += 1
+    local myToken = Food.token
+    if on then
+        foodToggle.Text             = "🍖   Food: ON"
+        foodToggle.TextColor3       = C.SUCCESS
+        foodToggle.BackgroundColor3 = Color3.fromRGB(18, 38, 18)
+        task.spawn(function()
+    		local item = "Hammerhead Shark"
+   			local rem = RS:FindFirstChild("Remotes")
+    		local buy = rem and rem:FindFirstChild("BuyWithMoney")
+    		local backpack = rem and rem:FindFirstChild("Backpack")
+
+    		local function canRun()
+        		return Food.active and Food.token == myToken
+    		end
+
+    		local function waitSeconds(sec)
+        		local endTime = os.clock() + sec
+        		while canRun() and os.clock() < endTime do
+            		task.wait(0.5)
+        		end
+        		return canRun()
+    		end
+
+    		while canRun() do
+        		if not waitSeconds(600) then break end -- Wait 10 minutes
+
+        		if buy then buy:FireServer(item) end -- Buy
+        		if not waitSeconds(1) then break end -- Short gap so the purchase registers
+        		if backpack then backpack:FireServer("Consume", item) end -- Consume
+    		end
+		end)
+    else
+        foodToggle.Text             = "🍖   Food: OFF"
+        foodToggle.TextColor3       = C.MUTED
+        foodToggle.BackgroundColor3 = C.SURFACE
+    end
+end
+
+foodToggle.MouseButton1Click:Connect(function() setFood(not Food.active) end)
+
+-- ── SCP
+local SCP = { active = false }
+local scpToggle = brightItem(2, "🔴  SCP: OFF", Color3.fromRGB(150, 30, 30))
+local remotesFolder = RS:WaitForChild("Remotes")
+local realRemote = remotesFolder:FindFirstChild("LookedAtAI")
+local fakeRemote = nil
+
+local function setBlocked(enabled)
+    if enabled then
+        if not fakeRemote then
+            realRemote = remotesFolder:FindFirstChild("LookedAtAI") or realRemote
+            if realRemote then
+                fakeRemote = Instance.new("RemoteEvent")
+                fakeRemote.Name = "LookedAtAI"
+                realRemote.Parent = nil
+                fakeRemote.Parent = remotesFolder
+            end
+        end
+    else
+        if fakeRemote then fakeRemote:Destroy(); fakeRemote = nil end
+        if realRemote then realRemote.Parent = remotesFolder end
+    end
+end
+
+local function setSCP(on)
+    SCP.active = on
+    if on then
+        scpToggle.Text             = "🔴  SCP: ON"
+        scpToggle.TextColor3       = C.DANGER
+        scpToggle.BackgroundColor3 = Color3.fromRGB(50, 18, 18)
+    else
+        scpToggle.Text             = "🔴  SCP: OFF"
+        scpToggle.TextColor3       = C.MUTED
+        scpToggle.BackgroundColor3 = C.SURFACE
+    end
+    setBlocked(on)
+end
+
+scpToggle.MouseButton1Click:Connect(function() setSCP(not SCP.active) end)
+
+-- ── AFK
+local AFK = { active = false }
+local afkToggle = brightItem(3, "⏰  AFK: OFF", Color3.fromRGB(200, 200, 200))
+afkToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+local afkConn = nil
+
+local function setAFK(on)
+    AFK.active = on
+    if on then
+        afkToggle.Text             = "⏰  AFK: ON"
+        afkToggle.TextColor3       = Color3.fromRGB(220, 220, 220)
+        afkToggle.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        if afkConn then afkConn:Disconnect() end
+        afkConn = player.Idled:Connect(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    else
+        afkToggle.Text             = "⏰  AFK: OFF"
+        afkToggle.TextColor3       = Color3.fromRGB(255, 255, 255)
+        afkToggle.BackgroundColor3 = C.SURFACE
+        if afkConn then afkConn:Disconnect(); afkConn = nil end
+    end
+end
+
+afkToggle.MouseButton1Click:Connect(function() setAFK(not AFK.active) end)
+
+-- ── NOCLIP
+local Noclip = { active = false }
+local noclipToggle = brightItem(4, "👻  Noclip: OFF", Color3.fromRGB(80, 150, 255))
+
+local function setCollide(on)
+    for _, p in ipairs(charParts) do
+        if p.Parent and p.Name ~= "HumanoidRootPart" then p.CanCollide = on end
+    end
+end
+
+-- One shared Stepped loop that reads the cached part list (no GetDescendants per frame)
+track(RunService.Stepped:Connect(function()
+    if Noclip.active or isGridRunning then
+        for _, p in ipairs(charParts) do
+            if p.CanCollide then p.CanCollide = false end
+        end
+    end
+end))
+
+local function setNoclip(on)
+    Noclip.active = on
+    if on then
+        noclipToggle.Text             = "👻  Noclip: ON"
+        noclipToggle.TextColor3       = Color3.fromRGB(100, 200, 255)
+        noclipToggle.BackgroundColor3 = Color3.fromRGB(18, 30, 50)
+    else
+        noclipToggle.Text             = "👻  Noclip: OFF"
+        noclipToggle.TextColor3       = C.MUTED
+        noclipToggle.BackgroundColor3 = C.SURFACE
+        if not isGridRunning then setCollide(true) end
+    end
+end
+
+noclipToggle.MouseButton1Click:Connect(function() setNoclip(not Noclip.active) end)
+
+-- ── TELEPORT
+local teleportBtn = brightItem(5, "📍  Teleport: Secret Spot", Color3.fromRGB(220, 120, 20))
+teleportBtn.MouseButton1Click:Connect(function()
+    local root = getRoot()
+    if root then
+        root.CFrame = CFrame.new(-254.5, 192.9, 291.3)
+        teleportBtn.Text = "📍  Teleported!"
+        task.delay(0.5, function() teleportBtn.Text = "📍  Teleport: Secret Spot" end)
+    end
+end)
+
+-- ══════════════════════════════════════
+--  TREASURE PANEL
+-- ══════════════════════════════════════
+local treasurePanel = Instance.new("Frame", body)
+treasurePanel.Size                   = UDim2.new(1, 0, 1, 0)
+treasurePanel.BackgroundTransparency = 1
+treasurePanel.Visible                = false
+
+local mapsY = GAP
+for _, loc in ipairs(treasureLocations) do
+    local tBtn = btn(treasurePanel, "📍 " .. loc.name, C.SURFACE, C.MUTED)
+    tBtn.Size     = UDim2.new(1, -16, 0, 20)
+    tBtn.Position = UDim2.new(0, 8, 0, mapsY)
+    tBtn.TextSize = 10
+    corner(tBtn, 5)
+    stroke(tBtn, Color3.fromRGB(55, 55, 80), 1)
+
+    tBtn.MouseButton1Click:Connect(function()
+        local root = getRoot()
+        if root then root.CFrame = CFrame.new(loc.pos) end
+    end)
+    tBtn.MouseEnter:Connect(function()
+        tBtn.BackgroundColor3 = Color3.fromRGB(40, 50, 80)
+        tBtn.TextColor3 = C.TXT
+    end)
+    tBtn.MouseLeave:Connect(function()
+        tBtn.BackgroundColor3 = C.SURFACE
+        tBtn.TextColor3 = C.MUTED
+    end)
+
+    mapsY += 22
+end
+
+local dividerY = mapsY + GAP
+divider(treasurePanel, dividerY)
+
+local craftLbl = lbl(treasurePanel, "Craft Item", 11, C.MUTED)
+craftLbl.Size           = UDim2.new(0, 80, 0, 14)
+craftLbl.Position       = UDim2.new(0, 8, 0, dividerY + GAP)
+craftLbl.TextYAlignment = Enum.TextYAlignment.Center
+
+local craftBox = box(treasurePanel, "")
+craftBox.Size            = UDim2.new(1, -16, 0, 22)
+craftBox.Position        = UDim2.new(0, 8, 0, dividerY + GAP + 16)
+craftBox.PlaceholderText = "Enter item name..."
+craftBox.TextSize        = 10
+
+local craftBtn = btn(treasurePanel, "🔨   Craft", Color3.fromRGB(40, 28, 50), Color3.fromRGB(220, 160, 255))
+craftBtn.Size     = UDim2.new(1, -16, 0, SMALL_H)
+craftBtn.Position = UDim2.new(0, 8, 0, dividerY + GAP + 16 + 22 + GAP)
+craftBtn.TextSize = 11
+corner(craftBtn, 7)
+stroke(craftBtn, Color3.fromRGB(100, 45, 100), 1)
+
+craftBtn.MouseButton1Click:Connect(function()
+    local itemName = craftBox.Text
+    if itemName == "" then return end
+    local rem = RS:FindFirstChild("Remotes")
+    local craftRemote = rem and rem:FindFirstChild("Craft")
+    if craftRemote then
+        craftRemote:FireServer(itemName)
+        craftBtn.Text = "✓   Crafted!"
+        task.delay(0.5, function() craftBtn.Text = "🔨   Craft" end)
+    end
+end)
+
+local deathBtn = btn(treasurePanel, "💀   Death", Color3.fromRGB(50, 20, 30), Color3.fromRGB(255, 120, 120))
+deathBtn.Size     = UDim2.new(1, -16, 0, SMALL_H)
+deathBtn.Position = UDim2.new(0, 8, 0, dividerY + GAP + 16 + 22 + GAP + SMALL_H + GAP)
+deathBtn.TextSize = 11
+corner(deathBtn, 7)
+stroke(deathBtn, Color3.fromRGB(150, 30, 30), 1)
+
+deathBtn.MouseButton1Click:Connect(function()
+    if not lastDeathCFrame then
+        deathBtn.Text = "No death yet"
+        task.delay(1, function() deathBtn.Text = "💀   Death" end)
+        return
+    end
+    local root = getRoot()
+    if root then
+        root.CFrame = lastDeathCFrame
+        deathBtn.Text = "✓   Teleported!"
+        task.delay(0.5, function() deathBtn.Text = "💀   Death" end)
+    end
+end)
+
+-- ══════════════════════════════════════
+--  EYE PANEL (PLAYER LIST, WITH LEVEL & CASH BOXES IN EACH ROW WHEN OPENED)
+-- ══════════════════════════════════════
+local eyeRows = {}        -- [userId] = { frame, spec, goto, conns, levelBox, cashBox, ... }
+local joinOrder = {}      -- [userId] = number (used only as a tie-breaker)
+local joinCounter = 0
+local thumbCache = {}     -- [userId] = thumbnail url
+local spectateTarget = nil
+local spectateConn = nil
+local gotoHighlight = nil
+local gotoToken = 0
+
+local eyePanel = Instance.new("Frame", body)
+eyePanel.Size                   = UDim2.new(1, 0, 1, 0)
+eyePanel.BackgroundTransparency = 1
+eyePanel.Visible                = false
+
+-- Top row: "Players" on the left, "LEVEL & CASH" centered over the level/cash boxes.
+-- Both use the same position height and text height so they sit on one line.
+local eyeCount = lbl(eyePanel, "Players: 0 / 0", 11, C.MUTED, Enum.TextXAlignment.Left)
+eyeCount.Size           = UDim2.new(0, 160, 0, EYE_COUNT_H)
+eyeCount.Position       = UDim2.new(0, PAD, 0, GAP)
+eyeCount.TextYAlignment = Enum.TextYAlignment.Center
+
+-- Centered over the level box (x 176) through the cash box (ends at x 360) inside each row
+local monLabel = lbl(eyePanel, "LEVEL & CASH", 11, Color3.fromRGB(255, 215, 130), Enum.TextXAlignment.Center)
+monLabel.Size           = UDim2.new(0, 184, 0, EYE_COUNT_H)
+monLabel.Position       = UDim2.new(0, PAD + 121, 0, GAP)
+monLabel.TextYAlignment = Enum.TextYAlignment.Center
+monLabel.Visible        = false
+
+-- Arrow that opens/closes the Level & Cash boxes (pale = closed, bold = open)
+MON.arrow = btn(eyePanel, "▶", C.SURF2, C.MUTED)
+MON.arrow.Name     = "MonitorArrow"
+MON.arrow.Size     = UDim2.new(0, 22, 0, 20)
+MON.arrow.Position = UDim2.new(0, FRAME_W - PAD - 22, 0, GAP - 2)
+MON.arrow.TextSize = 11
+corner(MON.arrow, 5)
+
+function MON.setArrow(on)
+    if on then
+        MON.arrow.Text             = "▼"
+        MON.arrow.Font             = Enum.Font.GothamBlack
+        MON.arrow.TextColor3       = Color3.fromRGB(140, 160, 255)
+        MON.arrow.BackgroundColor3 = Color3.fromRGB(30, 34, 60)
+    else
+        MON.arrow.Text             = "▶"
+        MON.arrow.Font             = Enum.Font.Gotham
+        MON.arrow.TextColor3       = C.MUTED
+        MON.arrow.BackgroundColor3 = C.SURF2
+    end
+end
+MON.setArrow(false)
+
+-- The one player list (widens when the arrow is open)
+local eyeList = Instance.new("ScrollingFrame", eyePanel)
+eyeList.Name                   = "PlayerList"
+eyeList.Size                   = UDim2.new(0, LEFT_CONTENT_W, 0, eyeListHeightFor(0))
+eyeList.Position               = UDim2.new(0, PAD, 0, GAP + EYE_COUNT_H + GAP)
+eyeList.BackgroundTransparency = 1
+eyeList.BorderSizePixel        = 0
+eyeList.CanvasSize             = UDim2.new(0, 0, 0, 0)
+eyeList.AutomaticCanvasSize    = Enum.AutomaticSize.Y
+eyeList.ScrollingDirection     = Enum.ScrollingDirection.Y
+eyeList.ScrollBarThickness     = 4
+eyeList.ScrollBarImageColor3   = C.ACCENT
+
+local eyeLayout = Instance.new("UIListLayout", eyeList)
+eyeLayout.SortOrder = Enum.SortOrder.LayoutOrder
+eyeLayout.Padding   = UDim.new(0, EYE_ROW_GAP)
+
+-- Sorts the rows: you always stay at the top, everyone else is ordered by
+-- highest level, then highest cash, then name. Also caches each player's values.
+function MON.sortRows()
+    local others = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player and eyeRows[plr.UserId] then
+            table.insert(others, {
+                plr  = plr,
+                lvl  = Stats.level(plr),
+                cash = Stats.money(plr),
+            })
+        end
+    end
+
+    table.sort(others, function(a, b)
+        if a.lvl ~= b.lvl then return a.lvl > b.lvl end
+        if a.cash ~= b.cash then return a.cash > b.cash end
+        return a.plr.Name < b.plr.Name
+    end)
+
+    -- Your own row: stays at the top, but still gets its level and cash values
+    local selfData = eyeRows[player.UserId]
+    if selfData then
+        selfData.frame.LayoutOrder = 0
+        selfData.lvl  = Stats.level(player)
+        selfData.cash = Stats.money(player)
+    end
+
+    for i, item in ipairs(others) do
+        local data = eyeRows[item.plr.UserId]
+        data.frame.LayoutOrder = i
+        data.lvl  = item.lvl
+        data.cash = item.cash
+    end
+end
+
+-- Updates the Level & Cash box text on every row (only does work while the arrow is open)
+function MON.updateLabels()
+    if not MON.open then return end
+    for _, data in pairs(eyeRows) do
+        local lvlText  = "LV. " .. tostring(data.lvl or 0)
+        local cashText = tostring(data.cash or 0) .. "$"
+        if data.levelLabel.Text ~= lvlText then data.levelLabel.Text = lvlText end
+        if data.cashLabel.Text ~= cashText then data.cashLabel.Text = cashText end
+    end
+end
+
+-- Full refresh: sort first, then update the numbers
+function MON.refresh()
+    MON.sortRows()
+    MON.updateLabels()
+end
+
+-- Shows or hides the Level & Cash boxes in every row and resizes the name labels to fit
+function MON.applyRowLayout()
+    for _, data in pairs(eyeRows) do
+        data.levelBox.Visible = MON.open
+        data.cashBox.Visible  = MON.open
+        if MON.open then
+            data.displayLbl.Size = UDim2.new(0, 130, 0, 16)
+            data.nameLbl.Size    = UDim2.new(0, 130, 0, 14)
+        else
+            data.displayLbl.Size = UDim2.new(1, -110, 0, 16)
+            data.nameLbl.Size    = UDim2.new(1, -110, 0, 14)
+        end
+    end
+end
+
+-- Keeps the order and the numbers live (every 0.5s)
+task.spawn(function()
+    while gui.Parent do
+        MON.refresh()
+        task.wait(0.5)
+    end
+end)
+
+local function getOrder(plr)
+    if plr == player then return 0 end
+    if not joinOrder[plr.UserId] then
+        joinCounter += 1
+        joinOrder[plr.UserId] = joinCounter
+    end
+    return joinOrder[plr.UserId]
+end
+
+local function loadThumb(plr, img)
+    local cached = thumbCache[plr.UserId]
+    if cached then img.Image = cached; return end
+    task.spawn(function()
+        local ok, url = pcall(function()
+            return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+        end)
+        if ok and url then
+            thumbCache[plr.UserId] = url
+            if img.Parent then img.Image = url end
+        end
+    end)
+end
+
+-- Counts players other than `exclude` (used when a player is leaving)
+local function updateEyeCount(exclude)
+    local n = 0
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= exclude then n += 1 end
+    end
+    eyeCount.Text = string.format("Players: %d / %d", n, Players.MaxPlayers)
+end
+
+-- Resizes the list, the arrow, and the window for the current player count and arrow state
+local function refreshEyeLayout(playerCount)
+    local listW = MON.open and (WIDE_W - PAD * 2) or LEFT_CONTENT_W
+    eyeList.Size = UDim2.new(0, listW, 0, eyeListHeightFor(playerCount))
+
+    MON.arrow.Position = UDim2.new(0, (MON.open and WIDE_W or FRAME_W) - PAD - 22, 0, GAP - 2)
+    monLabel.Visible = MON.open
+    MON.applyRowLayout()
+    MON.refresh()
+
+    if currentTab == EYE_TAB then
+        applyBodyHeight(eyeBodyHeightFor(playerCount))
+    else
+        updateFrame()
+    end
+end
+
+MON.arrow.MouseButton1Click:Connect(function()
+    MON.open = not MON.open
+    MON.setArrow(MON.open)
+    refreshEyeLayout(#Players:GetPlayers())
+end)
+
+local function setSpecVisual(userId, on)
+    local data = eyeRows[userId]
+    if data and data.spec.Parent then
+        data.spec.BackgroundColor3 = on and Color3.fromRGB(0, 180, 160) or C.SURF2
+    end
+end
+
+local function resetCamera()
+    local hum = getHum()
+    if hum then workspace.CurrentCamera.CameraSubject = hum end
+end
+
+local function stopSpectate()
+    if spectateConn then spectateConn:Disconnect(); spectateConn = nil end
+    if spectateTarget then
+        setSpecVisual(spectateTarget.UserId, false)
+        spectateTarget = nil
+    end
+    resetCamera()
+end
+
+local function attachSpectateCamera(plr, char)
+    task.spawn(function()
+        local hum = char:WaitForChild("Humanoid", 5)
+        if hum and spectateTarget == plr then
+            workspace.CurrentCamera.CameraSubject = hum
+        end
+    end)
+end
+
+local function toggleSpectate(plr)
+    if spectateTarget == plr then
+        stopSpectate()
+        return
+    end
+    stopSpectate()
+
+    local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    spectateTarget = plr
+    setSpecVisual(plr.UserId, true)
+    workspace.CurrentCamera.CameraSubject = hum
+    spectateConn = plr.CharacterAdded:Connect(function(newChar)
+        attachSpectateCamera(plr, newChar)
+    end)
+end
+
+local function getSafeGroundCFrame(targetRoot)
+    local targetPos = targetRoot.Position
+    local offsets = {
+        Vector3.new(0, 0, 30), Vector3.new(-30, 0, 0),
+        Vector3.new(30, 0, 0), Vector3.new(0, 0, -30),
+    }
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { player.Character, targetRoot.Parent }
+
+    for _, offset in ipairs(offsets) do
+        local origin = targetPos + offset + Vector3.new(0, 15, 0)
+        local result = workspace:Raycast(origin, Vector3.new(0, -40, 0), params)
+        if result and result.Instance then
+            return CFrame.new(result.Position + Vector3.new(0, 3, 0), targetPos)
+        end
+    end
+    return targetRoot.CFrame * CFrame.new(0, 0, 3)
+end
+
+local function gotoPlayer(plr, btnRef)
+    local myRoot = getRoot()
+    local targetRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+    if not (myRoot and targetRoot) then return end
+
+    myRoot.CFrame = getSafeGroundCFrame(targetRoot)
+
+    if gotoHighlight then gotoHighlight:Destroy(); gotoHighlight = nil end
+    local hl = Instance.new("Highlight")
+    hl.Name = "TemporaryGotoHighlight"
+    hl.FillColor = Color3.fromRGB(0, 229, 255)
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+    hl.FillTransparency = 0.4
+    hl.OutlineTransparency = 0.1
+    hl.Adornee = plr.Character
+    hl.Parent = plr.Character
+    gotoHighlight = hl
+
+    gotoToken += 1
+    local myToken = gotoToken
+    btnRef.BackgroundColor3 = Color3.fromRGB(235, 140, 0)
+
+    task.delay(5, function()
+        if myToken ~= gotoToken then return end
+        if gotoHighlight then gotoHighlight:Destroy(); gotoHighlight = nil end
+        if btnRef.Parent then btnRef.BackgroundColor3 = C.SURF2 end
+    end)
+end
+
+local function addEyeRow(plr)
+    if eyeRows[plr.UserId] then return end
+    local isSelf = plr == player
+
+    local row = Instance.new("Frame", eyeList)
+    row.Name             = plr.Name
+    row.Size             = UDim2.new(1, -6, 0, EYE_ROW_H)
+    row.BackgroundColor3 = C.SURFACE
+    row.BorderSizePixel  = 0
+    row.LayoutOrder      = getOrder(plr)
+    corner(row, 6)
+
+    local av = Instance.new("Frame", row)
+    av.Size             = UDim2.new(0, 26, 0, 26)
+    av.Position         = UDim2.new(0, 6, 0.5, -13)
+    av.BackgroundColor3 = C.BG
+    av.BorderSizePixel  = 0
+    corner(av, 6)
+
+    local avImg = Instance.new("ImageLabel", av)
+    avImg.Size                   = UDim2.new(1, 0, 1, 0)
+    avImg.BackgroundTransparency = 1
+    avImg.ScaleType              = Enum.ScaleType.Crop
+    corner(avImg, 6)
+    loadThumb(plr, avImg)
+
+    local displayLbl = Instance.new("TextLabel", row)
+    displayLbl.Size                   = UDim2.new(1, -110, 0, 16)
+    displayLbl.Position               = UDim2.new(0, 40, 0, 3)
+    displayLbl.BackgroundTransparency = 1
+    displayLbl.Text                   = plr.DisplayName
+    displayLbl.TextColor3             = isSelf and C.ACCENT or C.TXT
+    displayLbl.Font                   = Enum.Font.GothamBold
+    displayLbl.TextSize               = 12
+    displayLbl.TextXAlignment         = Enum.TextXAlignment.Left
+    displayLbl.TextTruncate           = Enum.TextTruncate.AtEnd
+
+    local nameLbl = Instance.new("TextLabel", row)
+    nameLbl.Size                   = UDim2.new(1, -110, 0, 14)
+    nameLbl.Position               = UDim2.new(0, 40, 0, 18)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text                   = "@" .. plr.Name
+    nameLbl.TextColor3             = C.MUTED
+    nameLbl.Font                   = Enum.Font.SourceSans
+    nameLbl.TextSize               = 11
+    nameLbl.TextXAlignment         = Enum.TextXAlignment.Left
+    nameLbl.TextTruncate           = Enum.TextTruncate.AtEnd
+
+    -- Level box (only visible when the arrow is open)
+    local levelBox = Instance.new("Frame", row)
+    levelBox.Size             = UDim2.new(0, 78, 0, 20)
+    levelBox.Position         = UDim2.new(0, 176, 0.5, -10)
+    levelBox.BackgroundColor3 = Color3.fromRGB(20, 30, 22)
+    levelBox.BorderSizePixel  = 0
+    levelBox.Visible          = MON.open
+    corner(levelBox, 4)
+
+    local levelLabel = lbl(levelBox, "LV. 0", 10, Color3.fromRGB(50, 255, 90), Enum.TextXAlignment.Center)
+    levelLabel.Size = UDim2.new(1, 0, 1, 0)
+
+    -- Cash box (only visible when the arrow is open)
+    local cashBox = Instance.new("Frame", row)
+    cashBox.Size             = UDim2.new(0, 98, 0, 20)
+    cashBox.Position         = UDim2.new(0, 262, 0.5, -10)
+    cashBox.BackgroundColor3 = Color3.fromRGB(30, 25, 18)
+    cashBox.BorderSizePixel  = 0
+    cashBox.Visible          = MON.open
+    corner(cashBox, 4)
+
+    local cashLabel = lbl(cashBox, "0$", 10, Color3.fromRGB(255, 215, 0), Enum.TextXAlignment.Center)
+    cashLabel.Size = UDim2.new(1, 0, 1, 0)
+
+    local specBtn = Instance.new("TextButton", row)
+    specBtn.Name             = "SpecBox"
+    specBtn.Size             = UDim2.new(0, 30, 0, 26)
+    specBtn.Position         = UDim2.new(1, -68, 0.5, -13)
+    specBtn.BackgroundColor3 = C.SURF2
+    specBtn.BorderSizePixel  = 0
+    specBtn.Text             = "👁️"
+    specBtn.TextSize         = 14
+    specBtn.AutoButtonColor  = false
+    corner(specBtn, 4)
+
+    local gotoBtn = Instance.new("TextButton", row)
+    gotoBtn.Name             = "GotoBox"
+    gotoBtn.Size             = UDim2.new(0, 30, 0, 26)
+    gotoBtn.Position         = UDim2.new(1, -34, 0.5, -13)
+    gotoBtn.BackgroundColor3 = C.SURF2
+    gotoBtn.BorderSizePixel  = 0
+    gotoBtn.Text             = "🏃"
+    gotoBtn.TextSize         = 14
+    gotoBtn.AutoButtonColor  = false
+    corner(gotoBtn, 4)
+
+    local data = {
+        frame = row, spec = specBtn, goto = gotoBtn, conns = {},
+        displayLbl = displayLbl, nameLbl = nameLbl,
+        levelBox = levelBox, levelLabel = levelLabel,
+        cashBox = cashBox, cashLabel = cashLabel,
+        lvl = 0, cash = 0,
+    }
+    eyeRows[plr.UserId] = data
+
+    if isSelf then
+        specBtn.Visible = false
+        gotoBtn.Visible = false
+    else
+        table.insert(data.conns, specBtn.MouseButton1Click:Connect(function()
+            toggleSpectate(plr)
+        end))
+        table.insert(data.conns, gotoBtn.MouseButton1Click:Connect(function()
+            gotoPlayer(plr, gotoBtn)
+        end))
+    end
+
+    MON.applyRowLayout()
+    MON.refresh()
+end
+
+local function removeEyeRow(plr)
+    local data = eyeRows[plr.UserId]
+    if data then
+        for _, c in ipairs(data.conns) do c:Disconnect() end
+        data.frame:Destroy()
+        eyeRows[plr.UserId] = nil
+    end
+    joinOrder[plr.UserId] = nil
+    if spectateTarget == plr then stopSpectate() end
+end
+
+-- Incremental: one row added/removed per event, no full rebuild
+track(Players.PlayerAdded:Connect(function(plr)
+    addEyeRow(plr)
+    updateEyeCount()
+    refreshEyeLayout(#Players:GetPlayers())
+end))
+
+track(Players.PlayerRemoving:Connect(function(plr)
+    removeEyeRow(plr)
+    -- The leaving player is still in GetPlayers() here, so subtract one
+    local remaining = #Players:GetPlayers() - 1
+    updateEyeCount(plr)
+    refreshEyeLayout(remaining)
+end))
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    addEyeRow(plr)
+end
+updateEyeCount()
+
+-- ══════════════════════════════════════
+--  TAB SWITCHING
+-- ══════════════════════════════════════
+local panels = { flyPanel, gridPanel, brightPanel, treasurePanel, eyePanel }
+
+local function setMinimized(on)
+    minimized = on
+    body.Visible   = not on
+    tabBar.Visible = not on
+    updateFrame()
+    minimizeBtn.Text = on and "+" or "–"
+end
+
+local function showTab(idx)
+    currentTab = idx
+    for i, p in ipairs(panels) do p.Visible = (i == idx) end
+
+    setTabs(idx ~= EYE_TAB and idx or 0)
+    eyeBtn.BackgroundColor3 = idx == EYE_TAB and Color3.fromRGB(0, 180, 160) or C.SURF2
+
+    if idx == EYE_TAB then
+        -- Size the eye window to the current player count (and monitor, if open)
+        refreshEyeLayout(#Players:GetPlayers())
+    else
+        applyBodyHeight(TAB_HEIGHTS[idx])
+    end
+    if minimized then setMinimized(false) end
+end
+
+for i, b in ipairs(tabBtns) do
+    b.MouseButton1Click:Connect(function() showTab(i) end)
+end
+
+eyeBtn.MouseButton1Click:Connect(function()
+    if currentTab == EYE_TAB then
+        showTab(1)
+    else
+        showTab(EYE_TAB)
+    end
+end)
+
+-- ══════════════════════════════════════
+--  FLY SPEED & TOKEN STATE CHECKS
+-- ══════════════════════════════════════
+setSpeed(1)
+
+-- ══════════════════════════════════════
+--  HEADER CALLBACKS
+-- ══════════════════════════════════════
+rejoinBtn.MouseButton1Click:Connect(function()
+    rejoinBtn.Text = "…"
+    rejoinBtn.TextColor3 = C.MUTED
+    task.wait(0.1)
+    local ok = pcall(function()
+        if #Players:GetPlayers() <= 1 then
+            TS:Teleport(game.PlaceId, player)
+        else
+            TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+        end
+    end)
+    if not ok then
+        pcall(function() TS:Teleport(game.PlaceId, player) end)
+    end
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    paintState.stop = true
+    stopFly()
+    isGridRunning, isGridPaused = false, false
+    gridCleanUp()
+    if FB.active then setFullBright(false) end
+    CAP.turnOff()
+    setFood(false)
+    setNoclip(false)
+    if SCP.active then setSCP(false) end
+    if AFK.active then setAFK(false) end
+    stopSpectate()
+    if gotoHighlight then gotoHighlight:Destroy(); gotoHighlight = nil end
+    if deathConn then deathConn:Disconnect() end
+    if charPartConn then charPartConn:Disconnect() end
+    for _, c in ipairs(connections) do c:Disconnect() end
+    table.clear(connections)
+    gui:Destroy()
+end)
+
+minimizeBtn.MouseButton1Click:Connect(function()
+    setMinimized(not minimized)
+end)
+
+-- ══════════════════════════════════════
+--  CHARACTER HANDLING (single handler)
+-- ══════════════════════════════════════
+local function onCharacterAdded(c)
+    cacheCharacterParts(c)
+
+    -- Death tracking, re-hooked for every new humanoid
+    if deathConn then deathConn:Disconnect(); deathConn = nil end
+    task.spawn(function()
+        local hum = c:WaitForChild("Humanoid", 10)
+        if not hum or c ~= player.Character then return end
+        deathConn = hum.Died:Connect(function()
+            local r = c:FindFirstChild("HumanoidRootPart")
+            if r then lastDeathCFrame = r.CFrame end
+        end)
+    end)
+
+    -- Reset flight
+    if flying then
+        stopFly()
+        setFlyVisual(false)
+    end
+
+    -- Reset paint
+    paintState.stop = true
+
+    -- Reset grid
+    isGridRunning, isGridPaused = false, false
+    gridCleanUp()
+    setGridBtns(false)
+    gridStatusLbl.Text = "Idle"
+
+    -- Keep 3rd person ON after respawn. Re-apply it after a short delay,
+    -- because Roblox resets the camera when the character loads.
+    if camOn then
+        task.delay(0.5, function()
+            if camOn then setCam(true) end
+        end)
+    end
+
+    -- Noclip stays ON: the Stepped loop keeps applying it to the new character's parts,
+    -- and cacheCharacterParts already refreshed the list above.
+end
+
+track(player.CharacterAdded:Connect(onCharacterAdded))
+if player.Character then
+    onCharacterAdded(player.Character)
+end
+
+-- HIDE/UNHIDE THE GUI
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    local success, keyCode = pcall(function()
+        return Enum.KeyCode[string.upper(Key)]
+    end)
+
+    if success and keyCode and input.KeyCode == keyCode then
+        gui.Enabled = not gui.Enabled
+    end
+end))
+
+showTab(1)
