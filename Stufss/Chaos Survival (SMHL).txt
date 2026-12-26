@@ -2756,7 +2756,7 @@ screenGui.Parent = playerGui
 
 local frame = Instance.new("Frame")
 frame.Name = "MainFrame"
-frame.Size = UDim2.new(0, 200, 0, 360) -- Main Frame
+frame.Size = UDim2.new(0, 200, 0, 392) -- Main Frame
 frame.Position = UDim2.new(0, 20, 0.5, -80)
 frame.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
 frame.BorderSizePixel = 0
@@ -2942,6 +2942,57 @@ local animBtn   = makeBtn("✨ ANIM: OFF",   Color3.fromRGB(40, 40, 40),    UDim
 -- NEW: Wall Selection Buttons (1ST and 2ND WALLS)
 local wall1stBtn = makeBtn("🧱 1ST WALL",  Color3.fromRGB(100, 100, 100), UDim2.new(0, 0, 0, 136), UDim2.new(0.48, 0, 0, 28))
 local wall2ndBtn = makeBtn("⬆️ 2ND WALL",  Color3.fromRGB(100, 100, 100), UDim2.new(0.52, 0, 0, 136), UDim2.new(0.48, 0, 0, 28))
+
+-- Delay Panel (edit any time: the new value applies to the next wait, even while running)
+do
+	local delayPanel = Instance.new("Frame")
+	delayPanel.Size = UDim2.new(1, -16, 0, 50)
+	delayPanel.Position = UDim2.new(0, 8, 0, 302)
+	delayPanel.BackgroundColor3 = Color3.fromRGB(18, 14, 28)
+	delayPanel.BorderSizePixel = 0
+	delayPanel.Parent = content
+
+	local delayPanelCorner = Instance.new("UICorner")
+	delayPanelCorner.CornerRadius = UDim.new(0, 7)
+	delayPanelCorner.Parent = delayPanel
+
+	local delayLabel = Instance.new("TextLabel")
+	delayLabel.Size = UDim2.new(1, -8, 0, 18)
+	delayLabel.Position = UDim2.new(0, 4, 0, 2)
+	delayLabel.BackgroundTransparency = 1
+	delayLabel.Text = "Delay (seconds)"
+	delayLabel.TextColor3 = Color3.fromRGB(150, 130, 180)
+	delayLabel.Font = Enum.Font.GothamBold
+	delayLabel.TextSize = 9
+	delayLabel.TextXAlignment = Enum.TextXAlignment.Left
+	delayLabel.Parent = delayPanel
+
+	local delayInput = Instance.new("TextBox")
+	delayInput.Size = UDim2.new(1, -8, 0, 24)
+	delayInput.Position = UDim2.new(0, 4, 0, 20)
+	delayInput.BackgroundColor3 = Color3.fromRGB(25, 20, 40)
+	delayInput.TextColor3 = Color3.fromRGB(220, 220, 220)
+	delayInput.PlaceholderColor3 = Color3.fromRGB(100, 100, 130)
+	delayInput.Font = Enum.Font.Gotham
+	delayInput.TextSize = 11
+	delayInput.Text = tostring(Delay)
+	delayInput.PlaceholderText = "0.05"
+	delayInput.ClearTextOnFocus = false
+	delayInput.BorderSizePixel = 0
+	delayInput.Parent = delayPanel
+
+	local delayInputCorner = Instance.new("UICorner")
+	delayInputCorner.CornerRadius = UDim.new(0, 5)
+	delayInputCorner.Parent = delayInput
+
+	-- Every wait reads Delay, so a valid number applies right away
+	delayInput:GetPropertyChangedSignal("Text"):Connect(function()
+		local value = tonumber(delayInput.Text)
+		if value and value >= 0 then
+			Delay = value
+		end
+	end)
+end
 
 -- Manual Animation Panel
 local manualAnimPanel = Instance.new("Frame")
@@ -3173,7 +3224,7 @@ minimizeBtn.MouseButton1Click:Connect(function()
 		minimizeBtn.Text = "□"
 	else
 		content.Visible = true
-		frame.Size = UDim2.new(0, 200, 0, 360) -- Minimize Here
+		frame.Size = UDim2.new(0, 200, 0, 392) -- Minimize Here
 		minimizeBtn.Text = "─"
 	end
 end)
